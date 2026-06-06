@@ -62,6 +62,21 @@ def scan_routes(
     return routes
 
 
+def _resolve_view_name(node: ast.AST) -> str:
+    """Recursively resolve name of a view from AST node (Name, Attribute, Call, Constant)."""
+    if isinstance(node, ast.Name):
+        return node.id
+    elif isinstance(node, ast.Attribute):
+        val = _resolve_view_name(node.value)
+        return f"{val}.{node.attr}"
+    elif isinstance(node, ast.Call):
+        func_val = _resolve_view_name(node.func)
+        return f"{func_val}()"
+    elif isinstance(node, ast.Constant):
+        return str(node.value)
+    return "?"
+
+
 def _scan_django_urls(tree: ast.AST, file_path: str) -> list[RouteEntry]:
     """Extract Django path()/re_path()/url() calls."""
     routes: list[RouteEntry] = []
@@ -82,20 +97,7 @@ def _scan_django_urls(tree: ast.AST, file_path: str) -> list[RouteEntry]:
                     url_pattern = str(node.args[0].value)
 
                 # Second arg: view
-                view_name = "<view>"
-                view_arg = node.args[1]
-                if isinstance(view_arg, ast.Name):
-                    view_name = view_arg.id
-                elif isinstance(view_arg, ast.Attribute):
-                    view_name = f"{view_arg.value.id if isinstance(view_arg.value, ast.Name) else '?'}.{view_arg.attr}"
-                elif isinstance(view_arg, ast.Call):
-                    # as_view() call
-                    inner = view_arg.func
-                    if isinstance(inner, ast.Attribute):
-                        if isinstance(inner.value, ast.Name):
-                            view_name = f"{inner.value.id}.{inner.attr}()"
-                    elif isinstance(inner, ast.Name):
-                        view_name = f"{inner.id}()"
+                view_name = _resolve_view_name(node.args[1])
 
                 routes.append(RouteEntry(
                     method="ANY",
@@ -127,6 +129,17 @@ def _scan_decorator_routes(tree: ast.AST, file_path: str) -> list[RouteEntry]:
     """Extract Flask / FastAPI decorator-based routes."""
     routes: list[RouteEntry] = []
 
+    # Detect FastAPI imports to classify framework accurately
+    has_fastapi_import = False
+    for subnode in ast.walk(tree):
+        if isinstance(subnode, ast.Import):
+            for alias in subnode.names:
+                if "fastapi" in alias.name:
+                     has_fastapi_import = True
+        elif isinstance(subnode, ast.ImportFrom):
+            if subnode.module and "fastapi" in subnode.module:
+                 has_fastapi_import = True
+
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -148,12 +161,33 @@ def _scan_decorator_routes(tree: ast.AST, file_path: str) -> list[RouteEntry]:
                 dec_name_lower = dec_name.lower()
                 if dec_name_lower in _ROUTE_DECORATORS:
                     method = _ROUTE_DECORATORS[dec_name_lower]
+                    
+                    # Extract URL pattern (positional or keyword argument)
                     if decorator.args and isinstance(decorator.args[0], ast.Constant):
                         url_pattern = str(decorator.args[0].value)
-                    else:
+                    elif decorator.keywords:
+                        for kw in decorator.keywords:
+                            if kw.arg in ("rule", "path") and isinstance(kw.value, ast.Constant):
+                                url_pattern = str(kw.value.value)
+                                break
+                    if url_pattern is None:
                         url_pattern = "<path>"
-                    # Detect FastAPI by looking for common patterns
-                    if isinstance(dec_func, ast.Attribute):
+                        
+                    # For route/api_route, check for explicit methods keyword argument
+                    if dec_name_lower in ("route", "api_route") and decorator.keywords:
+                        methods_list = []
+                        for kw in decorator.keywords:
+                            if kw.arg == "methods" and isinstance(kw.value, ast.List):
+                                for elt in kw.value.elts:
+                                    if isinstance(elt, ast.Constant):
+                                        methods_list.append(str(elt.value).upper())
+                        if methods_list:
+                            method = "|".join(methods_list)
+
+                    # Detect framework
+                    if has_fastapi_import:
+                        framework = "fastapi"
+                    elif isinstance(dec_func, ast.Attribute):
                         owner = dec_func.value
                         if isinstance(owner, ast.Name) and owner.id.lower() in ("router", "api"):
                             framework = "fastapi"
@@ -163,6 +197,8 @@ def _scan_decorator_routes(tree: ast.AST, file_path: str) -> list[RouteEntry]:
                 if decorator.attr.lower() in _ROUTE_DECORATORS:
                     method = _ROUTE_DECORATORS[decorator.attr.lower()]
                     url_pattern = "<path>"
+                    if has_fastapi_import:
+                        framework = "fastapi"
 
             if method and url_pattern:
                 routes.append(RouteEntry(

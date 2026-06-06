@@ -102,7 +102,6 @@ tools/
 analysis/
   file_walker.py        ← os.walk + pathlib (read-only)
   ast_parser.py         ← Python ast module (no execution)
-  import_graph.py       ← networkx import dependency graph
   call_graph.py         ← depth-limited call graph with conditions
   url_scanner.py        ← Django/Flask/FastAPI route scanner
 

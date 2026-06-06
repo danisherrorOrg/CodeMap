@@ -15,13 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from analysis.ast_parser import ParsedFile, find_symbol
-from analysis.call_graph import CallGraphResult, trace_callers, trace_callees, build_call_graph
+from analysis.call_graph import trace_callees, build_call_graph
 from analysis.file_walker import walk_repo, build_tree_text
 from analysis.url_scanner import scan_routes, format_routes
 from llm.prompts import (
     SYSTEM_PROMPT,
     FEATURE_ROADMAP_PROMPT,
-    TRIGGER_MAP_PROMPT,
 )
 
 try:
@@ -129,7 +128,7 @@ def generate_feature_roadmap(
             parsed_files[str(fp)] = parse_file(fp)
 
     # 3. Find symbols related to scope
-    all_symbols = find_symbol(parsed_files, scope.split("/")[-1].split(".")[0])
+    all_symbols = find_symbol(parsed_files, scope.rstrip("/").split("/")[-1].split(".")[0])
     symbols_text = _symbols_to_text(all_symbols)
 
     # 4. Build call graph
@@ -164,71 +163,7 @@ def generate_feature_roadmap(
     return _call_claude(prompt)
 
 
-def generate_trigger_map(
-    repo_path: str | Path,
-    function_name: str,
-    max_depth: int = 15,
-    parsed_files: dict[str, ParsedFile] | None = None,
-    config: dict | None = None,
-) -> str:
-    """
-    Generate a trigger map showing all callers of `function_name`.
-    """
-    repo_path = Path(repo_path).resolve()
-    ignore = (config or {}).get("ignore", [])
-    actual_max_depth = (config or {}).get("max_depth", max_depth)
 
-    # File tree
-    file_info = walk_repo(repo_path, ignore=ignore)
-    file_tree = build_tree_text(file_info)
-
-    # Parse files
-    if parsed_files is None:
-        from analysis.ast_parser import parse_file
-        parsed_files = {}
-        for f in file_info["files"]:
-            fp = repo_path / f["path"]
-            parsed_files[str(fp)] = parse_file(fp)
-
-    # Build call graph
-    _, all_edges = build_call_graph(parsed_files)
-
-    # Trace callers
-    result = trace_callers(all_edges, function_name, max_depth=actual_max_depth)
-
-    # Format callers
-    callers_lines = []
-    seen_callers: set[str] = set()
-    for edge in result.edges:
-        if edge.caller in seen_callers or edge.is_dynamic:
-            continue
-        seen_callers.add(edge.caller)
-        cond = f" | condition: {edge.condition}" if edge.condition else " | condition: always"
-        callers_lines.append(
-            f"  {edge.caller}  [{edge.file_path}:{edge.line}]{cond}"
-        )
-    callers_text = "\n".join(callers_lines) or "No direct callers found."
-
-    dynamic_text = _dynamic_calls_to_text(result.dynamic_calls)
-
-    # URL routes
-    routes = scan_routes(repo_path, ignore=ignore)
-    routes_text = format_routes(routes)
-
-    # Truncation notes
-    if result.truncated_branches:
-        trunc_note = "\n".join(result.truncated_branches)
-        callers_text += f"\n\n[Truncated branches at depth {actual_max_depth}:]\n{trunc_note}"
-
-    prompt = TRIGGER_MAP_PROMPT.format(
-        function_name=function_name,
-        file_tree=file_tree,
-        callers=callers_text,
-        routes=routes_text,
-        dynamic_calls=dynamic_text,
-    )
-
-    return _call_claude(prompt)
 
 
 def _call_claude(user_prompt: str) -> str:

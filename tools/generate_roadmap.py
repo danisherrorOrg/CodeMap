@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from analysis.ast_parser import parse_file, ParsedFile
-from analysis.call_graph import build_call_graph, trace_callers, trace_callees
+from analysis.call_graph import build_call_graph, trace_callees
 from analysis.file_walker import walk_repo, build_tree_text
 from analysis.url_scanner import scan_routes, format_routes
 from output.mermaid import call_graph_to_mermaid, edges_to_mermaid, wrap_mermaid
@@ -70,6 +70,7 @@ def generate_roadmap(
         ignore = (config or {}).get("ignore", [])
         max_file_size_kb = (config or {}).get("max_file_size_kb", 200)
         actual_max_depth = (config or {}).get("max_depth", max_depth)
+        actual_max_depth = max(1, min(20, int(actual_max_depth)))
 
         # Apply feature_map if scope is a friendly name
         feature_map = (config or {}).get("feature_map", {})
@@ -94,7 +95,7 @@ def generate_roadmap(
         _, all_edges = build_call_graph(parsed_files)
 
         # 4. Trace call chains for key symbols in scope
-        scope_name = resolved_scope.split("/")[-1].rstrip("/")
+        scope_name = resolved_scope.rstrip("/").split("/")[-1]
         outbound_result = trace_callees(all_edges, scope_name, max_depth=actual_max_depth)
 
         # 5. Scan HTTP routes
