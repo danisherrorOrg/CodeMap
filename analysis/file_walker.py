@@ -1,0 +1,177 @@
+"""
+analysis/file_walker.py
+-----------------------
+Walks a repository directory tree and returns structured information
+about Python files and package boundaries. Never writes to disk.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+# Directories always skipped regardless of config
+DEFAULT_IGNORE = {
+    "__pycache__",
+    ".git",
+    ".venv",
+    "venv",
+    ".env",
+    "env",
+    "node_modules",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".tox",
+    "dist",
+    "build",
+    "*.egg-info",
+    ".ruff_cache",
+}
+
+DEFAULT_MAX_FILE_SIZE_KB = 200
+
+
+def walk_repo(
+    repo_path: str | Path,
+    target: str | None = None,
+    ignore: list[str] | None = None,
+    max_file_size_kb: int = DEFAULT_MAX_FILE_SIZE_KB,
+) -> dict[str, Any]:
+    """
+    Walk the repository and return a structured file tree.
+
+    Parameters
+    ----------
+    repo_path:       Absolute path to the repository root.
+    target:          Optional subfolder to limit the walk.
+    ignore:          Additional paths/patterns to ignore (from .codemap.yaml).
+    max_file_size_kb: Skip files larger than this size.
+
+    Returns
+    -------
+    dict with keys:
+        root          - absolute repo root path (str)
+        target        - scoped subtree (str or None)
+        packages      - list of package dirs (have __init__.py)
+        files         - list of FileInfo dicts
+        skipped_files - files skipped due to size / parse errors
+        stats         - summary counts
+    """
+    repo_path = Path(repo_path).resolve()
+    if not repo_path.exists():
+        raise FileNotFoundError(f"Repository path does not exist: {repo_path}")
+
+    scan_root = repo_path
+    if target:
+        candidate = repo_path / target
+        if candidate.exists():
+            scan_root = candidate
+        # else: target is a feature name hint, ignore path restriction
+
+    ignore_set = set(DEFAULT_IGNORE)
+    if ignore:
+        ignore_set.update(ignore)
+
+    files: list[dict] = []
+    packages: list[str] = []
+    skipped: list[dict] = []
+
+    for dirpath, dirnames, filenames in os.walk(scan_root):
+        dirpath_obj = Path(dirpath)
+
+        # Prune ignored directories in-place so os.walk won't recurse into them
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in ignore_set and not any(d.endswith(pat.lstrip("*")) for pat in ignore_set if "*" in pat)
+        ]
+
+        # Also prune paths relative to repo_root that are in ignore list
+        rel_dir = dirpath_obj.relative_to(repo_path)
+        if any(str(rel_dir).startswith(ig.rstrip("/")) for ig in (ignore or [])):
+            dirnames.clear()
+            continue
+
+        # Detect package directories
+        if "__init__.py" in filenames:
+            packages.append(str(dirpath_obj.relative_to(repo_path)))
+
+        for filename in filenames:
+            if not filename.endswith(".py"):
+                continue
+
+            file_path = dirpath_obj / filename
+            rel_path = str(file_path.relative_to(repo_path))
+
+            # Size check
+            try:
+                size_kb = file_path.stat().st_size / 1024
+            except OSError:
+                continue
+
+            if size_kb > max_file_size_kb:
+                skipped.append({
+                    "path": rel_path,
+                    "reason": f"size {size_kb:.0f}KB exceeds limit {max_file_size_kb}KB",
+                })
+                continue
+
+            files.append({
+                "path": rel_path,
+                "name": filename,
+                "size_kb": round(size_kb, 1),
+                "is_init": filename == "__init__.py",
+                "is_test": (
+                    filename.startswith("test_")
+                    or filename.endswith("_test.py")
+                    or "tests" in rel_path.split(os.sep)
+                ),
+            })
+
+    return {
+        "root": str(repo_path),
+        "target": target,
+        "packages": sorted(packages),
+        "files": sorted(files, key=lambda f: f["path"]),
+        "skipped_files": skipped,
+        "stats": {
+            "total_py_files": len(files),
+            "total_packages": len(packages),
+            "skipped": len(skipped),
+        },
+    }
+
+
+def build_tree_text(file_info: dict) -> str:
+    """
+    Return a human-readable directory tree string from walk_repo output.
+    Useful for prompt context.
+    """
+    lines = [f"Repository: {file_info['root']}"]
+    if file_info["target"]:
+        lines.append(f"Scope: {file_info['target']}")
+    lines.append(
+        f"Files: {file_info['stats']['total_py_files']} Python files, "
+        f"{file_info['stats']['total_packages']} packages"
+    )
+    lines.append("")
+
+    # Group by top-level directory
+    tree: dict[str, list[str]] = {}
+    for f in file_info["files"]:
+        parts = f["path"].split(os.sep)
+        top = parts[0] if len(parts) > 1 else "."
+        tree.setdefault(top, []).append(f["path"])
+
+    for top_dir in sorted(tree):
+        lines.append(f"{top_dir}/")
+        for path in tree[top_dir]:
+            lines.append(f"  {path}")
+
+    if file_info["skipped_files"]:
+        lines.append("")
+        lines.append(f"Skipped ({len(file_info['skipped_files'])} files):")
+        for s in file_info["skipped_files"]:
+            lines.append(f"  {s['path']} — {s['reason']}")
+
+    return "\n".join(lines)
