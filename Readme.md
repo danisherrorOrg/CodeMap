@@ -127,6 +127,14 @@ output/
 - Structural output (Mermaid + tables) works without LLM API key
 - LLM prose output requires `ANTHROPIC_API_KEY`
 
+## Limitations
+
+Since CodeMap operates strictly via read-only static AST analysis (no runtime execution, typing flow, or memory inspection), it has the following constraints:
+
+- **Instance Method Calls**: Calls made on instances of a class (e.g. `service.create()`) are resolved literally as `"service.create"`. They cannot be linked to the class definition (e.g., `PaymentService.create`) without dynamic runtime typing.
+- **Dynamic Variable Dispatch**: Dynamic method lookup dictionaries or variables mapped to functions (e.g., `func = select_func(); func()`) cannot be statically resolved to their target definitions.
+- **Third-Party Libraries**: References to methods imported from external packages (e.g., `requests.get`) are listed as callees but cannot be traced inside their external source code.
+
 ## v2 Roadmap
 
 - Django signal scanner

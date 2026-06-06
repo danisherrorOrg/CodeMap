@@ -76,7 +76,7 @@ def generate_roadmap(
         feature_map = (config or {}).get("feature_map", {})
         resolved_scope = feature_map.get(scope, scope)
 
-        # 1. Walk the repository
+        # 1. Walk target scope for files table and stats
         file_info = walk_repo(
             repo_root,
             target=resolved_scope,
@@ -84,9 +84,17 @@ def generate_roadmap(
             max_file_size_kb=max_file_size_kb,
         )
 
-        # 2. Parse all files
+        # Walk the entire repository to build a global call graph
+        global_file_info = walk_repo(
+            repo_root,
+            target=None,
+            ignore=ignore,
+            max_file_size_kb=max_file_size_kb,
+        )
+
+        # 2. Parse all files in the repository
         parsed_files: dict[str, ParsedFile] = {}
-        for f in file_info["files"]:
+        for f in global_file_info["files"]:
             fp = repo_root / f["path"]
             pf = parse_file(fp)
             parsed_files[str(fp)] = pf
