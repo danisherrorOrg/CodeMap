@@ -27,8 +27,8 @@ def _safe_node_id(name: str) -> str:
 
 def _truncate_label(text: str, max_len: int = MAX_LABEL_LEN) -> str:
     if len(text) > max_len:
-        return text[:max_len - 3] + "..."
-    return text
+        text = text[:max_len - 3] + "..."
+    return text.replace('"', "'")
 
 
 def call_graph_to_mermaid(
@@ -74,8 +74,12 @@ def call_graph_to_mermaid(
     lines.append("")
     for name in all_names:
         node_id = _safe_node_id(name)
-        # Shorten display label for readability
-        display = name.split(".")[-1] if "." in name else name
+        # Shorten display label for readability, but keep class prefix if present
+        if "." in name:
+            parts = name.split(".")
+            display = ".".join(parts[-2:])
+        else:
+            display = name
         if len(display) > 30:
             display = display[:27] + "..."
         lines.append(f'    {node_id}["{display}"]')
@@ -158,7 +162,13 @@ def edges_to_mermaid(
     lines.append("")
     for name in names_list:
         node_id = _safe_node_id(name)
-        display = name.split(".")[-1] if "." in name else name
+        if "." in name:
+            parts = name.split(".")
+            display = ".".join(parts[-2:])
+        else:
+            display = name
+        if len(display) > 30:
+            display = display[:27] + "..."
         lines.append(f'    {node_id}["{display}"]')
 
     lines.append("")

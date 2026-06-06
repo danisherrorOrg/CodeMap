@@ -67,13 +67,9 @@ def _unparse_condition(node: ast.expr) -> str:
 
 def _get_docstring(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> str:
     """Extract docstring from a function or class node."""
-    if (
-        node.body
-        and isinstance(node.body[0], ast.Expr)
-        and isinstance(node.body[0].value, ast.Constant)
-        and isinstance(node.body[0].value.value, str)
-    ):
-        return textwrap.shorten(node.body[0].value.value.strip(), width=200)
+    doc = ast.get_docstring(node)
+    if doc:
+        return textwrap.shorten(doc.strip(), width=200)
     return ""
 
 
@@ -257,6 +253,11 @@ class _CallVisitor(ast.NodeVisitor):
                 current = current.value
             if isinstance(current, ast.Name):
                 parts.append(current.id)
+            
+            # Rewrite self.xxxx() calls to ClassName.xxxx() if inside a class context
+            if parts and parts[-1] == "self" and self._class_stack:
+                parts[-1] = self._class_stack[-1]
+                
             callee = ".".join(reversed(parts))
         elif isinstance(func, ast.Call):
             # Chained call: something()()

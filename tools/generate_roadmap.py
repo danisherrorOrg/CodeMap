@@ -103,8 +103,20 @@ def generate_roadmap(
         _, all_edges = build_call_graph(parsed_files)
 
         # 4. Trace call chains for key symbols in scope
-        scope_name = resolved_scope.rstrip("/").split("/")[-1]
-        outbound_result = trace_callees(all_edges, scope_name, max_depth=actual_max_depth)
+        scoped_symbols = []
+        scoped_file_paths = {str(repo_root / f["path"]) for f in file_info["files"]}
+        for path, pf in parsed_files.items():
+            if path in scoped_file_paths:
+                for sym in pf.symbols:
+                    if sym.kind in ("function", "method"):
+                        qname = f"{sym.parent}.{sym.name}" if sym.parent else sym.name
+                        scoped_symbols.append(qname)
+
+        if scoped_symbols:
+            outbound_result = trace_callees(all_edges, scoped_symbols, max_depth=actual_max_depth)
+        else:
+            scope_name = resolved_scope.rstrip("/").split("/")[-1]
+            outbound_result = trace_callees(all_edges, scope_name, max_depth=actual_max_depth)
 
         # 5. Scan HTTP routes
         routes = scan_routes(repo_root, target=resolved_scope, ignore=ignore)

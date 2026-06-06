@@ -69,9 +69,10 @@ def walk_repo(
             scan_root = candidate
         # else: target is a feature name hint, ignore path restriction
 
-    ignore_set = set(DEFAULT_IGNORE)
-    if ignore:
-        ignore_set.update(ignore)
+    ignore_list = [ig.rstrip("/") for ig in (ignore or [])]
+    for def_ig in DEFAULT_IGNORE:
+        if def_ig not in ignore_list:
+            ignore_list.append(def_ig)
 
     files: list[dict] = []
     packages: list[str] = []
@@ -81,27 +82,58 @@ def walk_repo(
         dirpath_obj = Path(dirpath)
 
         # Prune ignored directories in-place so os.walk won't recurse into them
-        dirnames[:] = [
-            d for d in dirnames
-            if d not in ignore_set and not any(d.endswith(pat.lstrip("*")) for pat in ignore_set if "*" in pat)
-        ]
+        pruned_names = []
+        for d in dirnames:
+            dir_rel = (dirpath_obj / d).relative_to(repo_path)
+            dir_rel_str = dir_rel.as_posix()
+            
+            ignored = False
+            for ig in ignore_list:
+                if dir_rel_str == ig or dir_rel_str.startswith(ig + "/"):
+                    ignored = True
+                    break
+                if d == ig:
+                    ignored = True
+                    break
+                if "*" in ig and any(d.endswith(pat.lstrip("*")) for pat in ig.split() if "*" in pat):
+                    ignored = True
+                    break
+            if not ignored:
+                pruned_names.append(d)
+        dirnames[:] = pruned_names
 
-        # Also prune paths relative to repo_root that are in ignore list
+        # Also check if the current directory itself is inside an ignored path
         rel_dir = dirpath_obj.relative_to(repo_path)
-        if any(str(rel_dir).startswith(ig.rstrip("/")) for ig in (ignore or [])):
+        rel_dir_str = rel_dir.as_posix()
+        is_dir_ignored = False
+        if rel_dir_str != ".":
+            for ig in ignore_list:
+                if rel_dir_str == ig or rel_dir_str.startswith(ig + "/"):
+                    is_dir_ignored = True
+                    break
+        if is_dir_ignored:
             dirnames.clear()
             continue
 
         # Detect package directories
         if "__init__.py" in filenames:
-            packages.append(str(dirpath_obj.relative_to(repo_path)))
+            packages.append(rel_dir.as_posix())
 
         for filename in filenames:
             if not filename.endswith(".py"):
                 continue
 
             file_path = dirpath_obj / filename
-            rel_path = str(file_path.relative_to(repo_path))
+            rel_path = file_path.relative_to(repo_path).as_posix()
+
+            # File-level ignoring check
+            ignored = False
+            for ig in ignore_list:
+                if rel_path == ig or filename == ig:
+                    ignored = True
+                    break
+            if ignored:
+                continue
 
             # Size check
             try:
@@ -124,7 +156,7 @@ def walk_repo(
                 "is_test": (
                     filename.startswith("test_")
                     or filename.endswith("_test.py")
-                    or "tests" in rel_path.split(os.sep)
+                    or "tests" in rel_path.split("/")
                 ),
             })
 

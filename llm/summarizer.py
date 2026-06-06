@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from analysis.ast_parser import ParsedFile, find_symbol
-from analysis.call_graph import trace_callees, build_call_graph
+from analysis.call_graph import trace_callees, build_call_graph, CallGraphResult
 from analysis.file_walker import walk_repo, build_tree_text
 from analysis.url_scanner import scan_routes, format_routes
 from llm.prompts import (
@@ -127,9 +127,23 @@ def generate_feature_roadmap(
             fp = repo_path / f["path"]
             parsed_files[str(fp)] = parse_file(fp)
 
-    # 3. Find symbols related to scope
-    all_symbols = find_symbol(parsed_files, scope.rstrip("/").split("/")[-1].split(".")[0])
-    symbols_text = _symbols_to_text(all_symbols)
+    # 3. Find symbols defined in the files of this scope
+    in_scope_symbols = []
+    scope_files = {str(repo_path / f["path"]) for f in file_info["files"]}
+    for path, pf in parsed_files.items():
+        if path in scope_files:
+            for sym in pf.symbols:
+                if sym.kind in ("function", "method"):
+                    in_scope_symbols.append({
+                        "file": str(Path(sym.file_path).relative_to(repo_path)),
+                        "line": sym.line,
+                        "name": sym.name,
+                        "kind": sym.kind,
+                        "parent": sym.parent,
+                        "docstring": sym.docstring,
+                    })
+
+    symbols_text = _symbols_to_text(in_scope_symbols)
 
     # 4. Build call graph
     _, all_edges = build_call_graph(parsed_files)
@@ -137,8 +151,21 @@ def generate_feature_roadmap(
     # Build a forward call trace from the main entry symbols
     all_dynamic: list[dict] = []
     all_edges_text_parts = []
-    for sym in all_symbols[:5]:  # limit to top 5 symbols as entry points
-        result = trace_callees(all_edges, sym["name"], max_depth=actual_max_depth)
+    
+    # We extract qualified names of in-scope symbols to trace
+    starting_names = []
+    for sym in in_scope_symbols:
+        qname = f"{sym['parent']}.{sym['name']}" if sym['parent'] else sym['name']
+        starting_names.append(qname)
+    
+    if starting_names:
+        result = trace_callees(all_edges, starting_names[:15], max_depth=actual_max_depth)
+        all_edges_text_parts.append(_call_edges_to_text(result))
+        all_dynamic.extend(result.dynamic_calls)
+    else:
+        # Fallback to scope name substring matching if no symbols are defined in scope
+        fallback_query = scope.rstrip("/").split("/")[-1].split(".")[0]
+        result = trace_callees(all_edges, fallback_query, max_depth=actual_max_depth)
         all_edges_text_parts.append(_call_edges_to_text(result))
         all_dynamic.extend(result.dynamic_calls)
 

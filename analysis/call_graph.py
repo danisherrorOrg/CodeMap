@@ -14,11 +14,7 @@ from typing import Any
 
 from analysis.ast_parser import CallEdge, ParsedFile
 
-try:
-    import networkx as nx
-    HAS_NETWORKX = True
-except ImportError:
-    HAS_NETWORKX = False
+HAS_NETWORKX = False
 
 
 @dataclass
@@ -41,39 +37,22 @@ class CallGraphResult:
 
 def build_call_graph(
     parsed_files: dict[str, ParsedFile],
-) -> tuple["nx.DiGraph | None", list[CallEdge]]:
+) -> tuple[None, list[CallEdge]]:
     """
     Build a global call graph from all parsed files.
-    Returns (networkx DiGraph or None, flat list of all CallEdges).
+    Returns (None, flat list of all CallEdges).
     """
     all_edges: list[CallEdge] = []
     for pf in parsed_files.values():
         if not pf.parse_error:
             all_edges.extend(pf.call_edges)
 
-    if not HAS_NETWORKX:
-        return None, all_edges
-
-    import networkx as nx
-    G = nx.DiGraph()
-
-    for edge in all_edges:
-        if not edge.is_dynamic:
-            G.add_edge(
-                edge.caller,
-                edge.callee,
-                condition=edge.condition,
-                condition_type=edge.condition_type,
-                file_path=edge.file_path,
-                line=edge.line,
-            )
-
-    return G, all_edges
+    return None, all_edges
 
 
 def trace_callers(
     all_edges: list[CallEdge],
-    target_function: str,
+    target_function: str | list[str] | set[str],
     max_depth: int = 15,
 ) -> CallGraphResult:
     """
@@ -83,7 +62,7 @@ def trace_callers(
     Parameters
     ----------
     all_edges:       All CallEdge objects from parse_files.
-    target_function: Function name to trace (substring match supported).
+    target_function: Function name(s) to trace.
     max_depth:       Maximum number of hops from the target.
 
     Returns
@@ -96,10 +75,18 @@ def trace_callers(
         callee_to_edges.setdefault(edge.callee, []).append(edge)
 
     # Find the exact callee matches
-    matching_callees = [
-        c for c in callee_to_edges
-        if target_function.lower() in c.lower()
-    ]
+    if isinstance(target_function, (list, set)):
+        target_set = {t.lower() for t in target_function}
+        matching_callees = []
+        for c in callee_to_edges:
+            c_lower = c.lower()
+            if any(t == c_lower or t.endswith("." + c_lower) or c_lower.endswith("." + t) for t in target_set):
+                matching_callees.append(c)
+    else:
+        matching_callees = [
+            c for c in callee_to_edges
+            if target_function.lower() in c.lower()
+        ]
 
     visited_nodes: set[str] = set()
     result_nodes: list[CallNode] = []
@@ -161,19 +148,20 @@ def trace_callers(
             ))
             queue.append((caller, new_depth))
 
+    root_str = ", ".join(target_function) if isinstance(target_function, (list, set)) else target_function
     return CallGraphResult(
         nodes=result_nodes,
         edges=result_edges,
         dynamic_calls=dynamic_calls,
         truncated_branches=truncated_branches,
-        root=target_function,
+        root=root_str,
         max_depth=max_depth,
     )
 
 
 def trace_callees(
     all_edges: list[CallEdge],
-    source_function: str,
+    source_function: str | list[str] | set[str],
     max_depth: int = 15,
 ) -> CallGraphResult:
     """
@@ -186,10 +174,18 @@ def trace_callees(
         caller_to_edges.setdefault(edge.caller, []).append(edge)
 
     # Find matching callers
-    matching_callers = [
-        c for c in caller_to_edges
-        if source_function.lower() in c.lower()
-    ]
+    if isinstance(source_function, (list, set)):
+        target_set = {t.lower() for t in source_function}
+        matching_callers = []
+        for c in caller_to_edges:
+            c_lower = c.lower()
+            if any(t == c_lower or t.endswith("." + c_lower) or c_lower.endswith("." + t) for t in target_set):
+                matching_callers.append(c)
+    else:
+        matching_callers = [
+            c for c in caller_to_edges
+            if source_function.lower() in c.lower()
+        ]
 
     visited_nodes: set[str] = set()
     result_nodes: list[CallNode] = []
@@ -250,11 +246,12 @@ def trace_callees(
             ))
             queue.append((callee, new_depth))
 
+    root_str = ", ".join(source_function) if isinstance(source_function, (list, set)) else source_function
     return CallGraphResult(
         nodes=result_nodes,
         edges=result_edges,
         dynamic_calls=dynamic_calls,
         truncated_branches=truncated_branches,
-        root=source_function,
+        root=root_str,
         max_depth=max_depth,
     )

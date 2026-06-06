@@ -95,6 +95,11 @@ def _scan_django_urls(tree: ast.AST, file_path: str) -> list[RouteEntry]:
                 url_pattern = "<pattern>"
                 if isinstance(node.args[0], ast.Constant):
                     url_pattern = str(node.args[0].value)
+                else:
+                    try:
+                        url_pattern = ast.unparse(node.args[0])
+                    except Exception:
+                        url_pattern = "<pattern>"
 
                 # Second arg: view
                 view_name = _resolve_view_name(node.args[1])
@@ -163,12 +168,24 @@ def _scan_decorator_routes(tree: ast.AST, file_path: str) -> list[RouteEntry]:
                     method = _ROUTE_DECORATORS[dec_name_lower]
                     
                     # Extract URL pattern (positional or keyword argument)
-                    if decorator.args and isinstance(decorator.args[0], ast.Constant):
-                        url_pattern = str(decorator.args[0].value)
+                    if decorator.args:
+                        if isinstance(decorator.args[0], ast.Constant):
+                            url_pattern = str(decorator.args[0].value)
+                        else:
+                            try:
+                                url_pattern = ast.unparse(decorator.args[0])
+                            except Exception:
+                                url_pattern = "<path>"
                     elif decorator.keywords:
                         for kw in decorator.keywords:
-                            if kw.arg in ("rule", "path") and isinstance(kw.value, ast.Constant):
-                                url_pattern = str(kw.value.value)
+                            if kw.arg in ("rule", "path"):
+                                if isinstance(kw.value, ast.Constant):
+                                    url_pattern = str(kw.value.value)
+                                else:
+                                    try:
+                                        url_pattern = ast.unparse(kw.value)
+                                    except Exception:
+                                        url_pattern = "<path>"
                                 break
                     if url_pattern is None:
                         url_pattern = "<path>"
@@ -177,7 +194,7 @@ def _scan_decorator_routes(tree: ast.AST, file_path: str) -> list[RouteEntry]:
                     if dec_name_lower in ("route", "api_route") and decorator.keywords:
                         methods_list = []
                         for kw in decorator.keywords:
-                            if kw.arg == "methods" and isinstance(kw.value, ast.List):
+                            if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple, ast.Set)):
                                 for elt in kw.value.elts:
                                     if isinstance(elt, ast.Constant):
                                         methods_list.append(str(elt.value).upper())
