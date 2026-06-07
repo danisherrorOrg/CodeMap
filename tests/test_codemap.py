@@ -692,5 +692,317 @@ max_depth: 10
         self.assertIn("Call Graph Diagram", res["roadmap"])
 
 
+
+# =============================================================================
+# V3 Tests: Feature Dependency Graph
+# =============================================================================
+
+class TestFeatureDependencyGraph(unittest.TestCase):
+    """Tests for analysis/feature_dependency.py — feature-level graph analysis."""
+
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+        self.repo_root = Path(self.test_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def _make_package(self, pkg_name, code=""):
+        pkg = self.repo_root / pkg_name
+        pkg.mkdir(exist_ok=True)
+        (pkg / "__init__.py").write_text(code, encoding="utf-8")
+        return pkg
+
+    def test_build_feature_graph_no_deps(self):
+        """Single package with no cross-package imports produces an empty graph."""
+        self._make_package("payments", "def pay(): pass\n")
+        from analysis.ast_parser import parse_file
+        parsed = {
+            str(self.repo_root / "payments" / "__init__.py"):
+            parse_file(self.repo_root / "payments" / "__init__.py"),
+        }
+        from analysis.feature_dependency import build_feature_graph, find_feature_cycles
+        graph = build_feature_graph(parsed, [], repo_root=str(self.repo_root))
+        cycles = find_feature_cycles(graph)
+        self.assertEqual(len(list(graph.edges())), 0)
+        self.assertEqual(cycles, [])
+
+    def test_build_feature_graph_cross_package_import(self):
+        """Two packages where billing imports from payments -> one edge in graph."""
+        self._make_package("payments", "def charge(): pass\n")
+        billing = self._make_package("billing")
+        (billing / "views.py").write_text(
+            "from payments import charge\n\ndef invoice(): charge()\n",
+            encoding="utf-8",
+        )
+        from analysis.ast_parser import parse_file
+        parsed = {}
+        for p in [
+            self.repo_root / "payments" / "__init__.py",
+            self.repo_root / "billing" / "views.py",
+        ]:
+            parsed[str(p)] = parse_file(p)
+        from analysis.feature_dependency import build_feature_graph, find_feature_cycles
+        graph = build_feature_graph(parsed, [], repo_root=str(self.repo_root))
+        edges = list(graph.edges())
+        self.assertTrue(
+            any(u == "billing" and v == "payments" for u, v in edges),
+            f"Expected billing->payments edge, got: {edges}",
+        )
+
+    def test_cycle_detection(self):
+        """Packages that mutually import each other are reported as a cycle."""
+        import networkx as nx
+        from analysis.feature_dependency import find_feature_cycles
+        g = nx.DiGraph()
+        g.add_edge("auth", "users", type="import")
+        g.add_edge("users", "auth", type="import")
+        cycles = find_feature_cycles(g)
+        self.assertTrue(len(cycles) > 0)
+        flat = [node for cycle in cycles for node in cycle]
+        self.assertIn("auth", flat)
+        self.assertIn("users", flat)
+
+    def test_format_dependency_summary_no_nodes(self):
+        """Empty graph produces a friendly no-dependencies message."""
+        import networkx as nx
+        from analysis.feature_dependency import format_feature_dependency_summary
+        g = nx.DiGraph()
+        summary = format_feature_dependency_summary(g, [])
+        self.assertIn("No high-level package/feature dependencies detected", summary)
+
+    def test_format_dependency_summary_with_cycle(self):
+        """Cycle info appears prominently in the formatted summary."""
+        import networkx as nx
+        from analysis.feature_dependency import format_feature_dependency_summary
+        g = nx.DiGraph()
+        g.add_edge("orders", "inventory", type="call")
+        g.add_edge("inventory", "orders", type="call")
+        cycles = [["orders", "inventory"]]
+        summary = format_feature_dependency_summary(g, cycles)
+        self.assertIn("Circular", summary)
+        self.assertIn("orders", summary)
+        self.assertIn("inventory", summary)
+
+    def test_format_dependency_summary_table(self):
+        """Dependency table rows are rendered for every edge."""
+        import networkx as nx
+        from analysis.feature_dependency import format_feature_dependency_summary
+        g = nx.DiGraph()
+        g.add_edge("api", "core", type="import")
+        g.add_edge("api", "utils", type="call")
+        summary = format_feature_dependency_summary(g, [])
+        self.assertIn("api", summary)
+        self.assertIn("core", summary)
+        self.assertIn("utils", summary)
+        self.assertIn("import", summary)
+        self.assertIn("call", summary)
+
+
+# =============================================================================
+# V3 Tests: Interactive HTML Map
+# =============================================================================
+
+class TestHtmlMapGeneration(unittest.TestCase):
+    """Tests for output/html_map.py — interactive Cytoscape.js visualizer."""
+
+    def _make_call_result(self, root="my_func", nodes=None, edges=None):
+        from analysis.call_graph import CallGraphResult
+        return CallGraphResult(
+            root=root,
+            nodes=nodes or [],
+            edges=edges or [],
+            dynamic_calls=[],
+            truncated_branches=[],
+            max_depth=5,
+        )
+
+    def test_html_output_is_string(self):
+        from output.html_map import generate_interactive_html
+        html = generate_interactive_html(self._make_call_result(), title="Test Graph")
+        self.assertIsInstance(html, str)
+        self.assertGreater(len(html), 100)
+
+    def test_html_contains_title(self):
+        from output.html_map import generate_interactive_html
+        html = generate_interactive_html(self._make_call_result(root="process_order"), title="Order Flow Graph")
+        self.assertIn("Order Flow Graph", html)
+
+    def test_html_contains_cytoscape(self):
+        from output.html_map import generate_interactive_html
+        html = generate_interactive_html(self._make_call_result(), title="Graph")
+        self.assertIn("cytoscape", html.lower())
+
+    def test_html_root_node_in_json(self):
+        from output.html_map import generate_interactive_html
+        html = generate_interactive_html(self._make_call_result(root="checkout_view"))
+        self.assertIn("checkout_view", html)
+
+    def test_safe_id_strips_special_chars(self):
+        from output.html_map import _safe_id
+        self.assertEqual(_safe_id("payments.charge"), "payments_charge")
+        self.assertEqual(_safe_id("my-func/v2"), "my_func_v2")
+        self.assertEqual(_safe_id("a.b.c"), "a_b_c")
+
+    def test_html_with_nodes_and_edges(self):
+        from output.html_map import generate_interactive_html
+        from analysis.call_graph import CallGraphResult, CallNode
+        from analysis.ast_parser import CallEdge
+        nodes = [CallNode(qualified_name="helper_func", file_path="utils.py", depth=0, truncated=False)]
+        edges = [CallEdge(caller="root_func", callee="helper_func", file_path="main.py", line=5, condition="", is_dynamic=False)]
+        result = CallGraphResult(root="root_func", nodes=nodes, edges=edges, dynamic_calls=[], truncated_branches=[], max_depth=3)
+        html = generate_interactive_html(result, title="Test")
+        self.assertIn("root_func", html)
+        self.assertIn("helper_func", html)
+
+    def test_html_empty_graph_still_valid(self):
+        from output.html_map import generate_interactive_html
+        html = generate_interactive_html(self._make_call_result(root="orphan"))
+        self.assertIn("<!DOCTYPE html>", html)
+        self.assertIn("orphan", html)
+
+
+# =============================================================================
+# V3 Tests: explain_pr — PR Diff Impact Analysis
+# =============================================================================
+
+class TestExplainPR(unittest.TestCase):
+    """Tests for tools/explain_pr.py — PR diff impact analysis."""
+
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+        self.repo_root = Path(self.test_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def _write_py(self, rel_path, code):
+        p = self.repo_root / rel_path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(code, encoding="utf-8")
+        return p
+
+    def test_nonexistent_repo_returns_error(self):
+        from tools.explain_pr import explain_pr
+        result = explain_pr(repo_path="/tmp/this_does_not_exist_codemap_test_xyz")
+        self.assertFalse(result["success"])
+        self.assertIn("does not exist", result["error"])
+
+    def test_diff_text_parsing_name_only_format(self):
+        from tools.explain_pr import _parse_changed_files
+        diff_output = "app/views.py\napp/models.py\nREADME.md\n"
+        changed = _parse_changed_files(diff_output, self.repo_root)
+        paths = [str(p) for p in changed]
+        self.assertTrue(any("views.py" in p for p in paths))
+        self.assertTrue(any("models.py" in p for p in paths))
+        self.assertFalse(any("README" in p for p in paths))
+
+    def test_diff_text_parsing_unified_diff_format(self):
+        from tools.explain_pr import _parse_changed_files
+        diff_output = (
+            "diff --git a/payments/charge.py b/payments/charge.py\n"
+            "--- a/payments/charge.py\n"
+            "+++ b/payments/charge.py\n"
+            "@@ -1,3 +1,4 @@\n"
+        )
+        changed = _parse_changed_files(diff_output, self.repo_root)
+        self.assertTrue(any("charge.py" in str(p) for p in changed))
+
+    def test_extract_changed_symbols(self):
+        code = "def send_invoice(user_id): pass\ndef cancel_subscription(): pass\n"
+        fp = self._write_py("billing/ops.py", code)
+        from analysis.ast_parser import parse_file
+        parsed = {str(fp.resolve()): parse_file(fp)}
+        from tools.explain_pr import _extract_changed_symbols
+        symbols = _extract_changed_symbols([fp], parsed)
+        self.assertIn("send_invoice", symbols)
+        self.assertIn("cancel_subscription", symbols)
+
+    def test_explain_pr_with_diff_text(self):
+        code = "def process_refund(order_id): pass\ndef notify_customer(email): pass\n"
+        self._write_py("refunds/handler.py", code)
+        (self.repo_root / "refunds" / "__init__.py").write_text("", encoding="utf-8")
+        from tools.explain_pr import explain_pr
+        result = explain_pr(repo_path=self.test_dir, diff_text="refunds/handler.py\n")
+        self.assertTrue(result["success"], msg=result.get("error"))
+        self.assertTrue(any("handler.py" in f for f in result["changed_files"]))
+        self.assertIn("process_refund", result["changed_symbols"])
+        self.assertIn("notify_customer", result["changed_symbols"])
+        self.assertIsInstance(result["blast_radius_md"], str)
+        self.assertIn("PR Impact Analysis", result["summary_md"])
+
+    def test_explain_pr_empty_diff_no_crash(self):
+        self._write_py("app/__init__.py", "")
+        from tools.explain_pr import explain_pr
+        result = explain_pr(repo_path=self.test_dir, diff_text="")
+        self.assertTrue(result["success"], msg=result.get("error"))
+        self.assertEqual(result["changed_files"], [])
+        self.assertEqual(result["changed_symbols"], [])
+
+    def test_explain_pr_summary_contains_changed_files_section(self):
+        self._write_py("core/utils.py", "def helper(): pass\n")
+        (self.repo_root / "core" / "__init__.py").write_text("", encoding="utf-8")
+        from tools.explain_pr import explain_pr
+        result = explain_pr(repo_path=self.test_dir, diff_text="core/utils.py\n")
+        self.assertTrue(result["success"])
+        self.assertIn("Changed Files", result["summary_md"])
+        self.assertIn("utils.py", result["summary_md"])
+
+    def test_explain_pr_parse_error_file_skipped_gracefully(self):
+        bad_path = self.repo_root / "broken.py"
+        bad_path.write_text("def bad_syntax(\n", encoding="utf-8")
+        from tools.explain_pr import explain_pr
+        result = explain_pr(repo_path=self.test_dir, diff_text="broken.py\n")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["changed_symbols"], [])
+
+
+# =============================================================================
+# V3 Tests: Server Tool Registration
+# =============================================================================
+
+class TestServerToolRegistration(unittest.TestCase):
+    """Verify all 6 tools are correctly registered in server.py."""
+
+    def _get_server_src(self):
+        return (Path(__file__).parent.parent / "server.py").read_text(encoding="utf-8")
+
+    def _get_registered_tool_names(self):
+        import ast as ast_mod
+        tree = ast_mod.parse(self._get_server_src())
+        names = []
+        for node in ast_mod.walk(tree):
+            if (
+                isinstance(node, ast_mod.Call)
+                and isinstance(node.func, ast_mod.Attribute)
+                and node.func.attr == "Tool"
+            ):
+                for kw in node.keywords:
+                    if kw.arg == "name" and isinstance(kw.value, ast_mod.Constant):
+                        names.append(kw.value.value)
+        return names
+
+    def test_all_six_tools_registered(self):
+        expected = {"discover_structure", "read_file", "search_symbol", "generate_roadmap", "explain_error", "explain_pr"}
+        registered = set(self._get_registered_tool_names())
+        missing = expected - registered
+        self.assertEqual(missing, set(), f"Missing tool registrations: {missing}")
+
+    def test_explain_pr_schema_has_required_params(self):
+        src = self._get_server_src()
+        self.assertIn("explain_pr", src)
+        self.assertIn("diff_text", src)
+        self.assertIn("base_ref", src)
+        self.assertIn("head_ref", src)
+
+    def test_explain_pr_dispatch_branch_present(self):
+        self.assertIn('name == "explain_pr"', self._get_server_src())
+
+    def test_unknown_tool_message_lists_explain_pr(self):
+        src = self._get_server_src()
+        unknown_section = src[src.rfind("Unknown tool"):]
+        self.assertIn("explain_pr", unknown_section)
+
+
 if __name__ == "__main__":
     unittest.main()

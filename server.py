@@ -46,6 +46,7 @@ from tools.read_file import read_file
 from tools.search_symbol import search_symbol
 from tools.generate_roadmap import generate_roadmap
 from tools.explain_error import explain_error
+from tools.explain_pr import explain_pr
 
 # ---------------------------------------------------------------------------
 # Server setup
@@ -205,6 +206,42 @@ async def list_tools() -> list[types.Tool]:
                 "required": ["repo_path", "stacktrace"],
             },
         ),
+        types.Tool(
+            name="explain_pr",
+            description=(
+                "Analyse the impact of a pull request or git diff without pushing data "
+                "to any external service. Returns changed files, changed symbols, blast "
+                "radius, and affected HTTP routes as Markdown. Read-only — uses "
+                "git diff + static call graph only."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "repo_path": {
+                        "type": "string",
+                        "description": "Absolute path to the repository root.",
+                    },
+                    "base_ref": {
+                        "type": "string",
+                        "description": "Git ref (branch or commit SHA) to diff against (default: 'main').",
+                        "default": "main",
+                    },
+                    "head_ref": {
+                        "type": "string",
+                        "description": "Git ref for the PR head (default: 'HEAD').",
+                        "default": "HEAD",
+                    },
+                    "diff_text": {
+                        "type": "string",
+                        "description": (
+                            "Optional: paste a raw unified diff or list of changed files here. "
+                            "When provided, skips running git and uses this text directly."
+                        ),
+                    },
+                },
+                "required": ["repo_path"],
+            },
+        ),
     ]
 
 
@@ -347,6 +384,23 @@ async def _run_tool_handler(
         return [types.TextContent(type="text", text=output)]
 
     # -----------------------------------------------------------------------
+    # explain_pr
+    # -----------------------------------------------------------------------
+    elif name == "explain_pr":
+        result = explain_pr(
+            repo_path=repo_path,
+            base_ref=arguments.get("base_ref", "main"),
+            head_ref=arguments.get("head_ref", "HEAD"),
+            diff_text=arguments.get("diff_text", ""),
+            config=config,
+        )
+        if result["success"]:
+            output = result["summary_md"]
+        else:
+            output = f"Error analysing PR diff: {result['error']}"
+        return [types.TextContent(type="text", text=output)]
+
+    # -----------------------------------------------------------------------
     # Unknown tool
     # -----------------------------------------------------------------------
     else:
@@ -354,7 +408,8 @@ async def _run_tool_handler(
             types.TextContent(
                 type="text",
                 text=f"Unknown tool: '{name}'. Available tools: "
-                     "discover_structure, read_file, search_symbol, generate_roadmap, explain_error",
+                     "discover_structure, read_file, search_symbol, "
+                     "generate_roadmap, explain_error, explain_pr",
             )
         ]
 

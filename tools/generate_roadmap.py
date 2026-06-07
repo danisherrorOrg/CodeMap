@@ -174,6 +174,18 @@ def generate_roadmap(
         import_graph = ImportGraph(repo_root, parsed_files)
         import_summary = import_graph.format_summary()
 
+        # Build feature dependency graph and cycles
+        from analysis.feature_dependency import build_feature_graph, find_feature_cycles, format_feature_dependency_summary
+        feature_map_cfg = (config or {}).get("feature_map", {})
+        feat_graph = build_feature_graph(
+            parsed_files=parsed_files,
+            all_edges=all_edges,
+            repo_root=str(repo_root),
+            feature_map=feature_map_cfg,
+        )
+        feat_cycles = find_feature_cycles(feat_graph)
+        feature_dependency_summary = format_feature_dependency_summary(feat_graph, feat_cycles)
+
         # Build v2 analysis summaries
         from analysis.ownership import format_ownership_summary
         ownership_summary = format_ownership_summary(repo_root, file_info["files"])
@@ -253,6 +265,22 @@ def generate_roadmap(
         )
         mermaid_fenced = wrap_mermaid(mermaid_diagram)
 
+        # Generate Interactive HTML Map
+        from output.html_map import generate_interactive_html
+        html_content = generate_interactive_html(outbound_result, title=f"CodeMap Call Graph — {scope}")
+        temp_dir = repo_root / ".codemap_temp"
+        temp_dir.mkdir(exist_ok=True)
+        # Avoid invalid chars in filename
+        safe_scope_name = scope.replace("/", "_").replace(".", "_").replace("\\", "_")
+        html_file = temp_dir / f"interactive_map_{safe_scope_name}.html"
+        try:
+            html_file.write_text(html_content, encoding="utf-8")
+            interactive_map_link = f"\n\n---\n\n### 🌐 Interactive Visual Call Map\nAn interactive, searchable version of the call graph has been generated at:\n[Open Interactive HTML Map](file://{html_file.resolve().as_posix()})\n"
+            interactive_map_path = str(html_file.resolve())
+        except Exception:
+            interactive_map_link = ""
+            interactive_map_path = ""
+
         # 7. Build structural roadmap (no LLM)
         entry_hints = entry_hints_cfg
         structural_roadmap = _build_structural_roadmap(
@@ -273,7 +301,10 @@ def generate_roadmap(
             dead_code_summary=dead_code_summary,
             coverage_summary=coverage_summary,
             data_flow_summary=data_flow_summary,
+            feature_dependency_summary=feature_dependency_summary,
         )
+        if interactive_map_link:
+            structural_roadmap += interactive_map_link
 
         # 8. Optionally call LLM for prose explanation
         if use_llm:
@@ -307,11 +338,16 @@ def generate_roadmap(
                     v2_details.append(coverage_summary)
                 if data_flow_summary:
                     v2_details.append(data_flow_summary)
+                if feature_dependency_summary:
+                    v2_details.append(feature_dependency_summary)
                 
                 if v2_details:
                     roadmap = llm_roadmap + "\n\n---\n" + "\n".join(v2_details)
                 else:
                     roadmap = llm_roadmap
+                
+                if interactive_map_link:
+                    roadmap += interactive_map_link
             except Exception as llm_err:
                 # Graceful fallback to structural output
                 roadmap = structural_roadmap + (
@@ -327,6 +363,7 @@ def generate_roadmap(
             "mermaid": mermaid_fenced,
             "file_stats": format_file_stats(file_info),
             "routes_found": len(routes),
+            "interactive_map_path": interactive_map_path,
             "error": "",
         }
 
@@ -338,6 +375,7 @@ def generate_roadmap(
             "mermaid": "",
             "file_stats": "",
             "routes_found": 0,
+            "interactive_map_path": "",
         }
 
 
@@ -359,6 +397,7 @@ def _build_structural_roadmap(
     dead_code_summary: str = "",
     coverage_summary: str = "",
     data_flow_summary: str = "",
+    feature_dependency_summary: str = "",
 ) -> str:
     """Build a structural roadmap without LLM, from raw analysis data."""
     sections = []
@@ -439,6 +478,10 @@ def _build_structural_roadmap(
     # Data Flow Tracing
     if data_flow_summary:
         sections.append(data_flow_summary)
+
+    # Feature Dependency Graph
+    if feature_dependency_summary:
+        sections.append(feature_dependency_summary)
 
     # Dynamic call warnings
     dyn_warnings = format_dynamic_call_warnings(outbound_result.dynamic_calls)
