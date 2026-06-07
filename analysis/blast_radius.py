@@ -7,10 +7,51 @@ Identifies external APIs, database writes, and outbound dependent modules.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 from analysis.ast_parser import CallEdge
 from analysis.call_graph import trace_callees, trace_callers
+
+# ---------------------------------------------------------------------------
+# Pattern sets — ordered from most-specific to least-specific.
+# DB patterns: ORM-style write/read calls.
+# External API patterns: explicit library prefixes only (dot-notation).
+#   We deliberately avoid bare verbs like 'get' / 'post' which collide with
+#   Django ORM (objects.get) and other local helpers.
+# ---------------------------------------------------------------------------
+_DB_PATTERNS: tuple[str, ...] = (
+    "objects.create",
+    "objects.filter",
+    "objects.get",
+    "objects.update",
+    "objects.bulk_create",
+    "objects.bulk_update",
+    ".save",
+    ".delete",
+    ".update",
+)
+
+_EXTERNAL_API_PATTERNS: tuple[str, ...] = (
+    "requests.get",
+    "requests.post",
+    "requests.put",
+    "requests.patch",
+    "requests.delete",
+    "requests.request",
+    "httpx.get",
+    "httpx.post",
+    "httpx.put",
+    "httpx.patch",
+    "aiohttp.",
+    "stripe.",
+    "boto3.",
+    "boto.",
+    "twilio.",
+    "sendgrid.",
+    "client.patch",
+    "client.post",
+    "client.put",
+    "client.get",
+)
 
 
 def compute_blast_radius(
@@ -36,13 +77,17 @@ def compute_blast_radius(
         caller_in_target = any(t.lower() in edge.caller.lower() for t in target_symbols)
         if caller_in_target:
             callee_lower = edge.callee.lower()
-            if any(
-                pat in callee_lower for pat in ("objects.create", "save", "objects.filter", "objects.get", "update")
-            ):
+
+            # DB interactions — ORM-style patterns
+            if any(pat in callee_lower for pat in _DB_PATTERNS):
                 db_interactions.append(f"- `{edge.caller}` performs DB call to `{edge.callee}`")
-            if any(pat in callee_lower for pat in ("stripe", "requests.", "post", "get", "boto", "client.patch")):
-                if not callee_lower.startswith("self."):
-                    external_apis.append(f"- `{edge.caller}` calls external integration/API `{edge.callee}`")
+
+            # External APIs — explicit library prefixes only; skip local `self.*` calls
+            elif (
+                not callee_lower.startswith("self.")
+                and any(pat in callee_lower for pat in _EXTERNAL_API_PATTERNS)
+            ):
+                external_apis.append(f"- `{edge.caller}` calls external integration/API `{edge.callee}`")
 
     target_lowers = {t.lower() for t in target_symbols}
 

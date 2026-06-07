@@ -196,6 +196,55 @@ def generate_roadmap(
         blast_info = compute_blast_radius(all_edges, targets if (is_trigger and targets) else scoped_symbols)
         blast_summary = format_blast_radius_summary(blast_info)
 
+        # Dead code detector
+        from analysis.dead_code import find_dead_code, format_dead_code_summary
+        url_view_names = {r.view_name for r in routes} if routes else set()
+        entry_hints_cfg = (config or {}).get("entry_hints", [])
+        dead_code_info = find_dead_code(
+            parsed_files=parsed_files,
+            all_edges=all_edges,
+            repo_root=str(repo_root),
+            entry_hints=entry_hints_cfg,
+            url_view_names=url_view_names,
+            scope=str(repo_root / resolved_scope) if resolved_scope else None,
+        )
+        dead_code_summary = format_dead_code_summary(dead_code_info)
+
+        # Test coverage map
+        from analysis.test_coverage import build_test_coverage_map, format_test_coverage_summary
+        coverage_info = build_test_coverage_map(
+            parsed_files=parsed_files,
+            repo_root=str(repo_root),
+            scope=str(repo_root / resolved_scope) if resolved_scope else None,
+        )
+        coverage_summary = format_test_coverage_summary(coverage_info)
+
+        # Data flow tracing — only when a specific question asks for it
+        data_flow_summary = ""
+        if question:
+            from analysis.data_flow import trace_data_flow, format_data_flow_summary
+            # Extract candidate field names from the question
+            # e.g. "where does user_id flow" → trace "user_id"
+            import re as _re
+            _field_candidates = _re.findall(
+                r"[`\"']([\w_]+)[`\"']",  # backtick or quote wrapped words
+                question,
+            )
+            if not _field_candidates:
+                # fall back: any snake_case word longer than 4 chars
+                _field_candidates = [
+                    w for w in question.replace("?", " ").split()
+                    if "_" in w and len(w) > 4
+                ]
+            if _field_candidates:
+                df_result = trace_data_flow(
+                    parsed_files=parsed_files,
+                    field_name=_field_candidates[0],
+                    repo_root=str(repo_root),
+                    scope=str(repo_root / resolved_scope) if resolved_scope else None,
+                )
+                data_flow_summary = format_data_flow_summary(df_result)
+
         # 6. Generate Mermaid diagram (always available, no LLM needed)
         diagram_title = f"Callers graph — {scope}" if is_trigger else f"Call graph — {scope}"
         mermaid_diagram = call_graph_to_mermaid(
@@ -205,7 +254,7 @@ def generate_roadmap(
         mermaid_fenced = wrap_mermaid(mermaid_diagram)
 
         # 7. Build structural roadmap (no LLM)
-        entry_hints = (config or {}).get("entry_hints", [])
+        entry_hints = entry_hints_cfg
         structural_roadmap = _build_structural_roadmap(
             scope=scope,
             question=question,
@@ -221,6 +270,9 @@ def generate_roadmap(
             glossary_summary=glossary_summary,
             checklist_summary=checklist_summary,
             blast_summary=blast_summary,
+            dead_code_summary=dead_code_summary,
+            coverage_summary=coverage_summary,
+            data_flow_summary=data_flow_summary,
         )
 
         # 8. Optionally call LLM for prose explanation
@@ -249,6 +301,12 @@ def generate_roadmap(
                     v2_details.append(glossary_summary)
                 if checklist_summary:
                     v2_details.append(checklist_summary)
+                if dead_code_summary:
+                    v2_details.append(dead_code_summary)
+                if coverage_summary:
+                    v2_details.append(coverage_summary)
+                if data_flow_summary:
+                    v2_details.append(data_flow_summary)
                 
                 if v2_details:
                     roadmap = llm_roadmap + "\n\n---\n" + "\n".join(v2_details)
@@ -298,6 +356,9 @@ def _build_structural_roadmap(
     glossary_summary: str = "",
     checklist_summary: str = "",
     blast_summary: str = "",
+    dead_code_summary: str = "",
+    coverage_summary: str = "",
+    data_flow_summary: str = "",
 ) -> str:
     """Build a structural roadmap without LLM, from raw analysis data."""
     sections = []
@@ -366,6 +427,18 @@ def _build_structural_roadmap(
     # Checklist Summary
     if checklist_summary:
         sections.append(checklist_summary)
+
+    # Dead Code Detector
+    if dead_code_summary:
+        sections.append(dead_code_summary)
+
+    # Test Coverage Map
+    if coverage_summary:
+        sections.append(coverage_summary)
+
+    # Data Flow Tracing
+    if data_flow_summary:
+        sections.append(data_flow_summary)
 
     # Dynamic call warnings
     dyn_warnings = format_dynamic_call_warnings(outbound_result.dynamic_calls)

@@ -84,7 +84,13 @@ def walk_repo(
         # Prune ignored directories in-place so os.walk won't recurse into them
         pruned_names = []
         for d in dirnames:
-            dir_rel = (dirpath_obj / d).relative_to(repo_path)
+            try:
+                dir_rel = (dirpath_obj / d).relative_to(repo_path)
+            except ValueError:
+                try:
+                    dir_rel = (dirpath_obj / d).resolve().relative_to(repo_path.resolve())
+                except ValueError:
+                    continue
             dir_rel_str = dir_rel.as_posix()
             
             ignored = False
@@ -103,7 +109,13 @@ def walk_repo(
         dirnames[:] = pruned_names
 
         # Also check if the current directory itself is inside an ignored path
-        rel_dir = dirpath_obj.relative_to(repo_path)
+        try:
+            rel_dir = dirpath_obj.relative_to(repo_path)
+        except ValueError:
+            try:
+                rel_dir = dirpath_obj.resolve().relative_to(repo_path.resolve())
+            except ValueError:
+                continue
         rel_dir_str = rel_dir.as_posix()
         is_dir_ignored = False
         if rel_dir_str != ".":
@@ -124,7 +136,13 @@ def walk_repo(
                 continue
 
             file_path = dirpath_obj / filename
-            rel_path = file_path.relative_to(repo_path).as_posix()
+            try:
+                rel_path = file_path.relative_to(repo_path).as_posix()
+            except ValueError:
+                try:
+                    rel_path = file_path.resolve().relative_to(repo_path.resolve()).as_posix()
+                except ValueError:
+                    continue
 
             # File-level ignoring check
             ignored = False

@@ -23,6 +23,11 @@ from analysis.glossary import build_glossary
 from analysis.checklist import generate_onboarding_checklist
 from tools.explain_error import explain_error
 
+# new feature modules
+from analysis.dead_code import find_dead_code, format_dead_code_summary
+from analysis.test_coverage import build_test_coverage_map, format_test_coverage_summary
+from analysis.data_flow import trace_data_flow, format_data_flow_summary
+
 
 class TestASTParser(unittest.TestCase):
     def setUp(self):
@@ -284,6 +289,23 @@ class TestBlastRadius(unittest.TestCase):
         self.assertTrue(any("stripe" in api for api in blast_info["external_apis"]))
         self.assertTrue(any("DB call" in db for db in blast_info["db_interactions"]))
 
+    def test_blast_radius_no_false_positives(self):
+        """Bare 'post' / 'get' substrings should NOT trigger external API detection."""
+        edges = [
+            # These should NOT be flagged as external APIs
+            CallEdge(caller="A", callee="self.post_message", file_path="A.py", line=10),
+            CallEdge(caller="A", callee="get_user_by_id", file_path="A.py", line=11),
+            CallEdge(caller="A", callee="post_process", file_path="A.py", line=12),
+            # This SHOULD be flagged
+            CallEdge(caller="A", callee="requests.post", file_path="A.py", line=13),
+        ]
+        blast_info = compute_blast_radius(edges, ["A"])
+        api_text = " ".join(blast_info["external_apis"])
+        self.assertNotIn("self.post_message", api_text)
+        self.assertNotIn("get_user_by_id", api_text)
+        self.assertNotIn("post_process", api_text)
+        self.assertTrue(any("requests.post" in api for api in blast_info["external_apis"]))
+
 
 class TestGitHelpers(unittest.TestCase):
     def test_ownership_fallbacks(self):
@@ -306,20 +328,74 @@ class TestRemoteRepo(unittest.TestCase):
 
 
 class TestOnboardingGenerators(unittest.TestCase):
-    def test_glossary_builder(self):
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def test_glossary_builder_relative_paths(self):
+        """Glossary should show repo-relative paths, not just bare filenames."""
         from analysis.ast_parser import Symbol
-        pf = ParsedFile(path="module.py")
-        pf.symbols.append(Symbol(name="GatewayClient", kind="class", file_path="module.py", line=10, docstring="Wraps Stripe"))
-        parsed = {"module.py": pf}
-        glossary = build_glossary(parsed)
+        sub = Path(self.test_dir) / "payments"
+        sub.mkdir()
+        fake_path = str(sub / "services.py")
+
+        pf = ParsedFile(path=fake_path)
+        pf.symbols.append(Symbol(
+            name="GatewayClient", kind="class",
+            file_path=fake_path, line=10, docstring="Wraps Stripe",
+        ))
+        parsed = {fake_path: pf}
+
+        # With repo_root — should show payments/services.py
+        glossary = build_glossary(parsed, repo_root=self.test_dir)
         self.assertIn("GatewayClient", glossary)
         self.assertIn("Wraps Stripe", glossary)
+        self.assertIn("payments/services.py", glossary)
 
-    def test_checklist_generator(self):
+        # Without repo_root — should fall back to bare filename
+        glossary_bare = build_glossary(parsed)
+        self.assertIn("services.py", glossary_bare)
+
+    def test_checklist_generator_django(self):
+        """Checklist should detect manage.py and suggest runserver."""
+        (Path(self.test_dir) / "manage.py").write_text("# django", encoding="utf-8")
         files = [{"path": "payments/views.py", "name": "views.py", "is_test": False, "size_kb": 12.0}]
-        checklist = generate_onboarding_checklist("payments", files, "Priya")
+        checklist = generate_onboarding_checklist(
+            "payments", files, "Priya", repo_path=self.test_dir
+        )
         self.assertIn("views.py", checklist)
         self.assertIn("Priya", checklist)
+        self.assertIn("manage.py runserver", checklist)
+
+    def test_checklist_generator_fastapi(self):
+        """Checklist should detect uvicorn in main.py."""
+        (Path(self.test_dir) / "main.py").write_text(
+            "import uvicorn\napp = FastAPI()", encoding="utf-8"
+        )
+        files = [{"path": "api/routes.py", "name": "routes.py", "is_test": False, "size_kb": 5.0}]
+        checklist = generate_onboarding_checklist(
+            "api", files, repo_path=self.test_dir
+        )
+        self.assertIn("uvicorn main:app --reload", checklist)
+
+    def test_checklist_generator_server_py(self):
+        """Checklist should fall through to server.py when nothing else matches."""
+        (Path(self.test_dir) / "server.py").write_text("# mcp", encoding="utf-8")
+        files = [{"path": "tools/discover.py", "name": "discover.py", "is_test": False, "size_kb": 3.0}]
+        checklist = generate_onboarding_checklist(
+            "tools", files, repo_path=self.test_dir
+        )
+        self.assertIn("python3.11 server.py", checklist)
+
+    def test_checklist_generator_fallback(self):
+        """Checklist should show generic hint when no entry-point file exists."""
+        files = [{"path": "lib/utils.py", "name": "utils.py", "is_test": False, "size_kb": 2.0}]
+        checklist = generate_onboarding_checklist(
+            "lib", files, repo_path=self.test_dir
+        )
+        self.assertIn("<your_module>", checklist)
 
 
 class TestExplainError(unittest.TestCase):
@@ -343,6 +419,185 @@ ValueError
         self.assertTrue(res["success"])
         self.assertIn("services.py", res["explanation"])
         self.assertIn("def process_payment():", res["explanation"])
+
+
+class TestDeadCode(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def test_dead_code_detection(self):
+        file_path = Path(self.test_dir) / "source.py"
+        code = """
+def used_fn():
+    pass
+
+def unused_fn():
+    pass
+
+class UnusedClass:
+    def method_in_unused_class(self):
+        pass
+
+class UsedClass:
+    def method_in_used_class(self):
+        pass
+
+def test_something():
+    pass
+
+def __init__():
+    pass
+
+def setUp():
+    pass
+"""
+        file_path.write_text(code, encoding="utf-8")
+
+        caller_path = Path(self.test_dir) / "caller.py"
+        caller_code = """
+from source import used_fn, UsedClass
+
+def main():
+    used_fn()
+    obj = UsedClass()
+    obj.method_in_used_class()
+"""
+        caller_path.write_text(caller_code, encoding="utf-8")
+
+        parsed_files = {
+            str(file_path): parse_file(file_path),
+            str(caller_path): parse_file(caller_path),
+        }
+
+        all_edges = []
+        for pf in parsed_files.values():
+            all_edges.extend(pf.call_edges)
+
+        res = find_dead_code(
+            parsed_files=parsed_files,
+            all_edges=all_edges,
+            repo_root=self.test_dir,
+            entry_hints=["caller.py"],
+            url_view_names={"exempt_view"},
+        )
+
+        dead_names = [d["name"] for d in res["dead_symbols"]]
+        self.assertIn("unused_fn", dead_names)
+        self.assertIn("UnusedClass", dead_names)
+        self.assertNotIn("used_fn", dead_names)
+        self.assertNotIn("UsedClass", dead_names)
+        self.assertNotIn("test_something", dead_names)
+        self.assertNotIn("__init__", dead_names)
+        self.assertNotIn("setUp", dead_names)
+        self.assertNotIn("main", dead_names)
+
+        summary = format_dead_code_summary(res)
+        self.assertIn("Dead Code Detector", summary)
+        self.assertIn("unused_fn", summary)
+
+
+class TestTestCoverageMap(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def test_coverage_mapping(self):
+        src_dir = Path(self.test_dir) / "app"
+        src_dir.mkdir()
+        src_file = src_dir / "services.py"
+        src_code = """
+def process_payment():
+    pass
+
+def validate_input():
+    pass
+"""
+        src_file.write_text(src_code, encoding="utf-8")
+
+        test_dir = Path(self.test_dir) / "tests"
+        test_dir.mkdir()
+        test_file = test_dir / "test_services.py"
+        test_code = """
+from app.services import process_payment
+
+def test_process_payment():
+    process_payment()
+"""
+        test_file.write_text(test_code, encoding="utf-8")
+
+        parsed_files = {
+            str(src_file): parse_file(src_file),
+            str(test_file): parse_file(test_file),
+        }
+
+        res = build_test_coverage_map(
+            parsed_files=parsed_files,
+            repo_root=self.test_dir,
+        )
+
+        covered_names = [c["name"] for c in res["covered"]]
+        uncovered_names = [u["name"] for u in res["uncovered"]]
+
+        self.assertIn("process_payment", covered_names)
+        self.assertIn("validate_input", uncovered_names)
+        self.assertEqual(res["total"], 2)
+        self.assertEqual(res["pct_covered"], 50.0)
+
+        summary = format_test_coverage_summary(res)
+        self.assertIn("Test Coverage Map", summary)
+        self.assertIn("process_payment", summary)
+        self.assertIn("validate_input", summary)
+
+
+class TestDataFlow(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def test_data_flow_tracing(self):
+        file_path = Path(self.test_dir) / "payment.py"
+        code = """
+def handle_payment(user_id):
+    user_id = 42
+    Payment.objects.create(user=user_id)
+    retrieved = Payment.objects.filter(user=user_id)
+    requests.post("https://api.stripe.com/charge", json={"uid": user_id})
+    print(user_id)
+"""
+        file_path.write_text(code, encoding="utf-8")
+
+        parsed_files = {
+            str(file_path): parse_file(file_path),
+        }
+
+        res = trace_data_flow(
+            parsed_files=parsed_files,
+            field_name="user_id",
+            repo_root=self.test_dir,
+        )
+
+        self.assertEqual(res.field_name, "user_id")
+        self.assertTrue(len(res.produce_sites) >= 2)
+        self.assertTrue(len(res.db_write_sites) >= 1)
+        self.assertTrue(len(res.db_read_sites) >= 1)
+        self.assertTrue(len(res.external_send_sites) >= 1)
+        self.assertTrue(len(res.pass_through_sites) >= 1)
+
+        prod_contexts = [p.context for p in res.produce_sites]
+        self.assertTrue(any("parameter" in c.lower() for c in prod_contexts))
+        self.assertTrue(any("assigned" in c.lower() for c in prod_contexts))
+
+        summary = format_data_flow_summary(res)
+        self.assertIn("Data Flow — `user_id`", summary)
+        self.assertIn("Written to database", summary)
+        self.assertIn("Read from database", summary)
 
 
 if __name__ == "__main__":

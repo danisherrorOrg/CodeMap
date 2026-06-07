@@ -2,7 +2,7 @@
 server.py
 ---------
 CodeMap MCP Server — entry point.
-Registers all four MCP tools and starts the server.
+Registers all five MCP tools and starts the server.
 
 Usage:
     python server.py
@@ -211,8 +211,7 @@ async def list_tools() -> list[types.Tool]:
 # ---------------------------------------------------------------------------
 # Tool call dispatcher
 # ---------------------------------------------------------------------------
-@server.call_tool()
-async def call_tool(
+async def _run_tool_handler(
     name: str,
     arguments: dict[str, Any],
 ) -> list[types.TextContent]:
@@ -358,6 +357,37 @@ async def call_tool(
                      "discover_structure, read_file, search_symbol, generate_roadmap, explain_error",
             )
         ]
+
+
+@server.call_tool()
+async def call_tool(
+    name: str,
+    arguments: dict[str, Any],
+) -> list[types.TextContent]:
+    """
+    Dispatch MCP tool calls to the appropriate handler.
+    Supports local paths and remote Git URLs (automatically clones and cleans up).
+    """
+    repo_path = arguments.get("repo_path", "")
+    is_remote = repo_path.startswith(("http://", "https://", "git@", "git://"))
+
+    if is_remote:
+        from analysis.remote_repo import clone_remote_repo
+        cwd = Path(".").resolve()
+        try:
+            with clone_remote_repo(repo_path, cwd) as temp_local_path:
+                local_args = dict(arguments)
+                local_args["repo_path"] = str(temp_local_path)
+                return await _run_tool_handler(name, local_args)
+        except Exception as e:
+            return [
+                types.TextContent(
+                    type="text",
+                    text=f"Error executing tool '{name}' on remote repository: {e}"
+                )
+            ]
+    else:
+        return await _run_tool_handler(name, arguments)
 
 
 # ---------------------------------------------------------------------------
