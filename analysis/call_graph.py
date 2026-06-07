@@ -14,8 +14,6 @@ from typing import Any
 
 from analysis.ast_parser import CallEdge, ParsedFile
 
-HAS_NETWORKX = False
-
 
 @dataclass
 class CallNode:

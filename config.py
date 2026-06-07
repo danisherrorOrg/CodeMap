@@ -50,28 +50,22 @@ def load_config(repo_path: str | Path) -> dict[str, Any]:
     config = dict(DEFAULTS)
     config_path = Path(repo_path) / CONFIG_FILENAME
 
-    if not config_path.exists():
-        return config
-
-    if not HAS_YAML:
-        # yaml not installed — return defaults with a note
-        config["_warning"] = (
-            "PyYAML not installed. .codemap.yaml found but not loaded. "
-            "Run: pip install pyyaml"
-        )
-        return config
-
-    try:
-        raw = config_path.read_text(encoding="utf-8")
-        loaded = yaml.safe_load(raw) or {}
-    except Exception as e:
-        config["_warning"] = f"Failed to parse .codemap.yaml: {e}"
-        return config
-
-    # Merge loaded values over defaults
-    for key in DEFAULTS:
-        if key in loaded:
-            config[key] = loaded[key]
+    if config_path.exists():
+        if not HAS_YAML:
+            config["_warning"] = (
+                "PyYAML not installed. .codemap.yaml found but not loaded. "
+                "Run: pip install pyyaml"
+            )
+        else:
+            try:
+                raw = config_path.read_text(encoding="utf-8")
+                loaded = yaml.safe_load(raw) or {}
+                # Merge loaded values over defaults
+                for key in DEFAULTS:
+                    if key in loaded:
+                        config[key] = loaded[key]
+            except Exception as e:
+                config["_warning"] = f"Failed to parse .codemap.yaml: {e}"
 
     # Normalise ignore paths (strip trailing slashes for comparison)
     config["ignore"] = [

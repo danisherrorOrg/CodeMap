@@ -155,9 +155,31 @@ class _CallVisitor(ast.NodeVisitor):
         return "<module>"
 
     def _current_condition(self) -> tuple[str, str]:
-        if self._condition_stack:
-            return self._condition_stack[-1]
-        return ("", "")
+        if not self._condition_stack:
+            return ("", "")
+
+        conds = []
+        has_if = False
+        for cond, cond_type in self._condition_stack:
+            if cond and cond_type not in ("try", "finally"):
+                if cond_type == "if":
+                    expr = cond[3:] if cond.startswith("if ") else cond
+                    if not has_if:
+                        conds.append(f"if {expr}")
+                        has_if = True
+                    else:
+                        conds.append(expr)
+                else:
+                    conds.append(cond)
+
+        if not conds:
+            # Fallback to the last element in stack if all were try/finally
+            last_cond, last_type = self._condition_stack[-1]
+            return (last_cond, last_type)
+
+        combined_cond = " AND ".join(conds)
+        last_type = self._condition_stack[-1][1]
+        return (combined_cond, last_type)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._class_stack.append(node.name)

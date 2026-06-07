@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from analysis.ast_parser import ParsedFile, find_symbol
-from analysis.call_graph import trace_callees, build_call_graph, CallGraphResult
+from analysis.call_graph import trace_callees, trace_callers, build_call_graph, CallGraphResult
 from analysis.file_walker import walk_repo, build_tree_text
 from analysis.url_scanner import scan_routes, format_routes
 from llm.prompts import (
@@ -31,6 +31,34 @@ except ImportError:
 
 MODEL = "claude-sonnet-4-20250514"
 MAX_TOKENS = 4096
+
+
+def _is_trigger_query(question: str) -> bool:
+    if not question:
+        return False
+    q_lower = question.lower()
+    trigger_keywords = {
+        "trigger", "triggered", "caller", "called by", "who calls",
+        "callers", "how is", "where is", "entry point"
+    }
+    return any(kw in q_lower for kw in trigger_keywords)
+
+
+def _find_target_functions_global(question: str, parsed_files: dict[str, ParsedFile]) -> list[str]:
+    targets = []
+    if not question:
+        return targets
+    words = question.replace("?", " ").replace("(", " ").replace(")", " ").replace("`", " ").replace('"', " ").replace("'", " ").split()
+    cleaned_words = {w.strip(".,;:()'`\"").lower() for w in words if w.strip(".,;:()'`\"")}
+
+    for pf in parsed_files.values():
+        for sym in pf.symbols:
+            if sym.kind in ("function", "method"):
+                qname = f"{sym.parent}.{sym.name}" if sym.parent else sym.name
+                qname_lower = qname.lower()
+                if sym.name.lower() in cleaned_words or qname_lower in cleaned_words:
+                    targets.append(qname)
+    return list(set(targets))
 
 
 def _get_client():
@@ -148,26 +176,42 @@ def generate_feature_roadmap(
     # 4. Build call graph
     _, all_edges = build_call_graph(parsed_files)
 
-    # Build a forward call trace from the main entry symbols
+    # Build a call trace (forward or backward depending on trigger query status)
+    is_trigger = _is_trigger_query(question)
     all_dynamic: list[dict] = []
     all_edges_text_parts = []
-    
+
     # We extract qualified names of in-scope symbols to trace
     starting_names = []
     for sym in in_scope_symbols:
         qname = f"{sym['parent']}.{sym['name']}" if sym['parent'] else sym['name']
         starting_names.append(qname)
-    
-    if starting_names:
-        result = trace_callees(all_edges, starting_names[:15], max_depth=actual_max_depth)
-        all_edges_text_parts.append(_call_edges_to_text(result))
-        all_dynamic.extend(result.dynamic_calls)
+
+    if is_trigger:
+        targets = _find_target_functions_global(question, parsed_files)
+        if not targets:
+            targets = starting_names
+
+        if targets:
+            result = trace_callers(all_edges, targets, max_depth=actual_max_depth)
+            all_edges_text_parts.append(_call_edges_to_text(result))
+            all_dynamic.extend(result.dynamic_calls)
+        else:
+            fallback_query = scope.rstrip("/").split("/")[-1].split(".")[0]
+            result = trace_callers(all_edges, fallback_query, max_depth=actual_max_depth)
+            all_edges_text_parts.append(_call_edges_to_text(result))
+            all_dynamic.extend(result.dynamic_calls)
     else:
-        # Fallback to scope name substring matching if no symbols are defined in scope
-        fallback_query = scope.rstrip("/").split("/")[-1].split(".")[0]
-        result = trace_callees(all_edges, fallback_query, max_depth=actual_max_depth)
-        all_edges_text_parts.append(_call_edges_to_text(result))
-        all_dynamic.extend(result.dynamic_calls)
+        if starting_names:
+            result = trace_callees(all_edges, starting_names[:15], max_depth=actual_max_depth)
+            all_edges_text_parts.append(_call_edges_to_text(result))
+            all_dynamic.extend(result.dynamic_calls)
+        else:
+            # Fallback to scope name substring matching if no symbols are defined in scope
+            fallback_query = scope.rstrip("/").split("/")[-1].split(".")[0]
+            result = trace_callees(all_edges, fallback_query, max_depth=actual_max_depth)
+            all_edges_text_parts.append(_call_edges_to_text(result))
+            all_dynamic.extend(result.dynamic_calls)
 
     call_edges_text = "\n".join(all_edges_text_parts) or "No call edges found."
     dynamic_text = _dynamic_calls_to_text(all_dynamic)

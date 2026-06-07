@@ -13,15 +13,44 @@ from pathlib import Path
 from typing import Any
 
 from analysis.ast_parser import parse_file, ParsedFile
-from analysis.call_graph import build_call_graph, trace_callees
+from analysis.call_graph import build_call_graph, trace_callees, trace_callers
 from analysis.file_walker import walk_repo, build_tree_text
 from analysis.url_scanner import scan_routes, format_routes
+from analysis.import_graph import ImportGraph
 from output.mermaid import call_graph_to_mermaid, edges_to_mermaid, wrap_mermaid
 from output.markdown import (
     format_dynamic_call_warnings,
     format_parse_errors,
     format_file_stats,
 )
+
+
+def _is_trigger_query(question: str) -> bool:
+    if not question:
+        return False
+    q_lower = question.lower()
+    trigger_keywords = {
+        "trigger", "triggered", "caller", "called by", "who calls",
+        "callers", "how is", "where is", "entry point"
+    }
+    return any(kw in q_lower for kw in trigger_keywords)
+
+
+def _find_target_functions_global(question: str, parsed_files: dict[str, ParsedFile]) -> list[str]:
+    targets = []
+    if not question:
+        return targets
+    words = question.replace("?", " ").replace("(", " ").replace(")", " ").replace("`", " ").replace('"', " ").replace("'", " ").split()
+    cleaned_words = {w.strip(".,;:()'`\"").lower() for w in words if w.strip(".,;:()'`\"")}
+
+    for pf in parsed_files.values():
+        for sym in pf.symbols:
+            if sym.kind in ("function", "method"):
+                qname = f"{sym.parent}.{sym.name}" if sym.parent else sym.name
+                qname_lower = qname.lower()
+                if sym.name.lower() in cleaned_words or qname_lower in cleaned_words:
+                    targets.append(qname)
+    return list(set(targets))
 
 
 def generate_roadmap(
@@ -112,24 +141,44 @@ def generate_roadmap(
                         qname = f"{sym.parent}.{sym.name}" if sym.parent else sym.name
                         scoped_symbols.append(qname)
 
-        if scoped_symbols:
-            outbound_result = trace_callees(all_edges, scoped_symbols, max_depth=actual_max_depth)
+        # Determine if caller-tracing is requested
+        is_trigger = _is_trigger_query(question)
+
+        if is_trigger:
+            targets = _find_target_functions_global(question, parsed_files)
+            if not targets:
+                targets = scoped_symbols
+
+            if targets:
+                outbound_result = trace_callers(all_edges, targets, max_depth=actual_max_depth)
+            else:
+                scope_name = resolved_scope.rstrip("/").split("/")[-1]
+                outbound_result = trace_callers(all_edges, scope_name, max_depth=actual_max_depth)
         else:
-            scope_name = resolved_scope.rstrip("/").split("/")[-1]
-            outbound_result = trace_callees(all_edges, scope_name, max_depth=actual_max_depth)
+            if scoped_symbols:
+                outbound_result = trace_callees(all_edges, scoped_symbols, max_depth=actual_max_depth)
+            else:
+                scope_name = resolved_scope.rstrip("/").split("/")[-1]
+                outbound_result = trace_callees(all_edges, scope_name, max_depth=actual_max_depth)
 
         # 5. Scan HTTP routes
         routes = scan_routes(repo_root, target=resolved_scope, ignore=ignore)
         routes_text = format_routes(routes)
 
+        # Build import graph and summary
+        import_graph = ImportGraph(repo_root, parsed_files)
+        import_summary = import_graph.format_summary()
+
         # 6. Generate Mermaid diagram (always available, no LLM needed)
+        diagram_title = f"Callers graph — {scope}" if is_trigger else f"Call graph — {scope}"
         mermaid_diagram = call_graph_to_mermaid(
             outbound_result,
-            title=f"Call graph — {scope}",
+            title=diagram_title,
         )
         mermaid_fenced = wrap_mermaid(mermaid_diagram)
 
         # 7. Build structural roadmap (no LLM)
+        entry_hints = (config or {}).get("entry_hints", [])
         structural_roadmap = _build_structural_roadmap(
             scope=scope,
             question=question,
@@ -138,6 +187,8 @@ def generate_roadmap(
             outbound_result=outbound_result,
             parsed_files=parsed_files,
             mermaid_fenced=mermaid_fenced,
+            import_summary=import_summary,
+            entry_hints=entry_hints,
         )
 
         # 8. Optionally call LLM for prose explanation
@@ -190,6 +241,8 @@ def _build_structural_roadmap(
     outbound_result: Any,
     parsed_files: dict,
     mermaid_fenced: str,
+    import_summary: str = "",
+    entry_hints: list[str] | None = None,
 ) -> str:
     """Build a structural roadmap without LLM, from raw analysis data."""
     sections = []
@@ -211,12 +264,14 @@ def _build_structural_roadmap(
 
     # Key files table
     sections.append("\n## Key Files\n")
-    sections.append("| File | Size |")
-    sections.append("| :--- | ---: |")
+    sections.append("| File | Size | Role |")
+    sections.append("| :--- | ---: | :--- |")
+    entry_hints_set = {str(Path(h).as_posix()) for h in (entry_hints or [])}
     for f in file_info["files"][:20]:
-        sections.append(f"| `{f['path']}` | {f['size_kb']} KB |")
+        role = "Configured Entry Point" if f["path"] in entry_hints_set else ("Test File" if f.get("is_test") else "Python Module")
+        sections.append(f"| `{f['path']}` | {f['size_kb']} KB | {role} |")
     if len(file_info["files"]) > 20:
-        sections.append(f"| ... and {len(file_info['files']) - 20} more | |")
+        sections.append(f"| ... and {len(file_info['files']) - 20} more | | |")
 
     # Call chain
     sections.append("\n## Call Chain\n")
@@ -232,6 +287,10 @@ def _build_structural_roadmap(
             )
     else:
         sections.append("_No call edges found for this scope._")
+
+    # Import Graph Summary
+    if import_summary:
+        sections.append(import_summary)
 
     # Dynamic call warnings
     dyn_warnings = format_dynamic_call_warnings(outbound_result.dynamic_calls)

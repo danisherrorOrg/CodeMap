@@ -103,6 +103,7 @@ analysis/
   file_walker.py        ← os.walk + pathlib (read-only)
   ast_parser.py         ← Python ast module (no execution)
   call_graph.py         ← depth-limited call graph with conditions
+  import_graph.py       ← networkx import dependency graph with cycle detection
   url_scanner.py        ← Django/Flask/FastAPI route scanner
 
 llm/
@@ -112,6 +113,19 @@ llm/
 output/
   markdown.py           ← Markdown formatting helpers
   mermaid.py            ← Mermaid diagram generator
+
+tests/
+  test_codemap.py       ← Unit test suite verifying parsing, graphs, routes, and config
+```
+
+---
+
+## Running Tests
+
+Execute the unittest suite using:
+
+```bash
+PYTHONPATH=. python3.11 tests/test_codemap.py
 ```
 
 ---
