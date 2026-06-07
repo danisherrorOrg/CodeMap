@@ -146,6 +146,8 @@ def trace_data_flow(
                 # Estimate end line: next symbol's line or end-of-file
                 func_ranges.append((sym.line, None, qname))
 
+        func_ranges.sort(key=lambda x: x[0])
+
         # Fill end lines
         func_ranges_filled: list[tuple[int, int, str]] = []
         for i, (start, _, qname) in enumerate(func_ranges):
