@@ -126,6 +126,11 @@ def find_dead_code(
             if sym.name.startswith("__") and sym.name.endswith("__"):
                 continue
 
+            # Skip @property-decorated methods — accessed as attributes,
+            # never appear as call edges, would always be false-positive dead code.
+            if getattr(sym, "is_property", False):
+                continue
+
             # Skip test functions / test classes
             if sym.name.lower().startswith("test"):
                 continue

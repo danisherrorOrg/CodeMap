@@ -30,6 +30,7 @@ DEFAULTS: dict[str, Any] = {
     "feature_map": {},
     "max_file_size_kb": 200,
     "max_depth": 15,
+    "llm_model": "claude-sonnet-4-20250514",
 }
 
 

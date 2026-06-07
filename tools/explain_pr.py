@@ -107,6 +107,7 @@ def explain_pr(
     base_ref: str = "main",
     head_ref: str = "HEAD",
     diff_text: str = "",
+    use_llm: bool = True,
     config: dict | None = None,
 ) -> dict[str, Any]:
     """
@@ -118,6 +119,7 @@ def explain_pr(
     base_ref   : Git ref (branch or commit SHA) to diff against.
     head_ref   : Git ref for the PR head (default "HEAD").
     diff_text  : Optional raw unified-diff text. When provided, skips git.
+    use_llm    : If True, append a Claude prose summary of the PR impact.
     config     : Optional loaded .codemap.yaml config dict.
 
     Returns
@@ -128,6 +130,7 @@ def explain_pr(
         changed_symbols  – list of function/method names changed
         blast_radius_md  – Markdown blast-radius section
         routes_md        – Markdown HTTP route impact section
+        llm_summary      – Plain-English LLM impact summary (empty if use_llm=False)
         summary_md       – Full Markdown impact report
         error            – error message if failed
     """
@@ -228,12 +231,36 @@ def explain_pr(
 
         summary_md = "\n".join(lines)
 
+        # 9. Optional LLM prose summary
+        llm_summary = ""
+        if use_llm and (changed_files or changed_symbols):
+            try:
+                from llm.summarizer import _call_claude
+                pr_prompt = (
+                    f"You are a senior engineer reviewing a pull request.\n\n"
+                    f"Changed files ({len(changed_files)}): "
+                    f"{', '.join(str(Path(f).name) for f in changed_files[:10])}\n"
+                    f"Changed symbols: {', '.join(sorted(changed_symbols)[:15]) or 'none detected'}\n"
+                    f"Blast radius summary:\n{blast_radius_md}\n"
+                    f"Affected routes:\n{routes_md}\n\n"
+                    "In 3–5 concise bullet points, summarise:\n"
+                    "1. What code changed and what it likely does\n"
+                    "2. What downstream callers or routes are at risk\n"
+                    "3. What a reviewer should specifically test or check\n"
+                    "Be direct and technical. No filler sentences."
+                )
+                llm_summary = _call_claude(pr_prompt)
+                summary_md = f"## 🤖 AI Impact Summary\n\n{llm_summary}\n\n---\n\n" + summary_md
+            except Exception:
+                llm_summary = ""  # Graceful fallback — no LLM available
+
         return {
             "success": True,
             "changed_files": [str(fp) for fp in changed_files],
             "changed_symbols": sorted(changed_symbols),
             "blast_radius_md": blast_radius_md,
             "routes_md": routes_md,
+            "llm_summary": llm_summary,
             "summary_md": summary_md,
             "error": "",
         }

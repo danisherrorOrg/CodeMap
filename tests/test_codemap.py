@@ -1006,3 +1006,178 @@ class TestServerToolRegistration(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# =============================================================================
+# Audit Fix Tests
+# =============================================================================
+
+class TestAnalysisUtils(unittest.TestCase):
+    """Tests for analysis/utils.py — shared query helpers."""
+
+    def test_is_trigger_query_positive(self):
+        from analysis.utils import is_trigger_query
+        self.assertTrue(is_trigger_query("who calls process_payment?"))
+        self.assertTrue(is_trigger_query("how is charge triggered?"))
+        self.assertTrue(is_trigger_query("what are the callers of send_email"))
+        self.assertTrue(is_trigger_query("entry point for billing"))
+
+    def test_is_trigger_query_negative(self):
+        from analysis.utils import is_trigger_query
+        self.assertFalse(is_trigger_query(""))
+        self.assertFalse(is_trigger_query("what does process_payment do?"))
+        self.assertFalse(is_trigger_query("show me the call graph"))
+
+    def test_find_target_functions_global_match(self):
+        import tempfile, shutil
+        d = tempfile.mkdtemp()
+        try:
+            code = "def process_payment(amount): pass\ndef send_email(to): pass\n"
+            p = Path(d) / "svc.py"
+            p.write_text(code, encoding="utf-8")
+            from analysis.ast_parser import parse_file
+            from analysis.utils import find_target_functions_global
+            parsed = {str(p): parse_file(p)}
+            targets = find_target_functions_global("how is process_payment triggered?", parsed)
+            self.assertIn("process_payment", targets)
+            self.assertNotIn("send_email", targets)
+        finally:
+            shutil.rmtree(d)
+
+    def test_find_target_functions_global_empty_question(self):
+        from analysis.utils import find_target_functions_global
+        self.assertEqual(find_target_functions_global("", {}), [])
+
+
+class TestPropertyDeadCodeExemption(unittest.TestCase):
+    """Tests that @property methods are not flagged as dead code."""
+
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def test_property_not_flagged_as_dead(self):
+        code = """
+class Order:
+    @property
+    def total_amount(self):
+        return self._amount
+
+    def regular_method(self):
+        pass
+"""
+        fp = Path(self.test_dir) / "order.py"
+        fp.write_text(code, encoding="utf-8")
+        from analysis.ast_parser import parse_file
+        from analysis.dead_code import find_dead_code
+        parsed = {str(fp): parse_file(fp)}
+        result = find_dead_code(parsed, [], repo_root=self.test_dir)
+        dead_names = [d["name"] for d in result["dead_symbols"]]
+        # @property should NOT be in dead code
+        self.assertNotIn("Order.total_amount", dead_names)
+        # regular_method (uncalled) SHOULD be flagged
+        self.assertIn("Order.regular_method", dead_names)
+
+    def test_symbol_is_property_field_detected(self):
+        """Symbol.is_property should be True for @property-decorated methods."""
+        code = """
+class Foo:
+    @property
+    def bar(self):
+        return 42
+
+    def baz(self):
+        pass
+"""
+        fp = Path(self.test_dir) / "foo.py"
+        fp.write_text(code, encoding="utf-8")
+        from analysis.ast_parser import parse_file
+        pf = parse_file(fp)
+        prop_syms = [s for s in pf.symbols if s.name == "bar"]
+        non_prop_syms = [s for s in pf.symbols if s.name == "baz"]
+        self.assertTrue(len(prop_syms) == 1 and prop_syms[0].is_property)
+        self.assertTrue(len(non_prop_syms) == 1 and not non_prop_syms[0].is_property)
+
+
+class TestGenerateRoadmapReturnDict(unittest.TestCase):
+    """Tests that generate_roadmap returns feature_dependency_summary in result dict."""
+
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def test_feature_dependency_summary_in_return_dict(self):
+        app = Path(self.test_dir) / "app"
+        app.mkdir()
+        (app / "__init__.py").write_text("def run(): pass\n", encoding="utf-8")
+        from tools.generate_roadmap import generate_roadmap
+        result = generate_roadmap(
+            repo_path=self.test_dir,
+            scope="app",
+            use_llm=False,
+        )
+        self.assertTrue(result["success"])
+        self.assertIn("feature_dependency_summary", result)
+        self.assertIsInstance(result["feature_dependency_summary"], str)
+
+
+class TestConfigLlmModel(unittest.TestCase):
+    """Tests that llm_model key is present in config defaults and describe_config."""
+
+    def test_default_llm_model_key_present(self):
+        from config import load_config
+        import tempfile, shutil
+        d = tempfile.mkdtemp()
+        try:
+            cfg = load_config(d)
+            self.assertIn("llm_model", cfg)
+            self.assertEqual(cfg["llm_model"], "claude-sonnet-4-20250514")
+        finally:
+            shutil.rmtree(d)
+
+    def test_llm_model_overridable_via_yaml(self):
+        import tempfile, shutil
+        d = tempfile.mkdtemp()
+        try:
+            (Path(d) / ".codemap.yaml").write_text(
+                "llm_model: claude-haiku-4-20250514\n", encoding="utf-8"
+            )
+            from config import load_config
+            cfg = load_config(d)
+            self.assertEqual(cfg["llm_model"], "claude-haiku-4-20250514")
+        finally:
+            shutil.rmtree(d)
+
+
+class TestExplainPRUseLLMFalse(unittest.TestCase):
+    """Tests that explain_pr use_llm=False skips LLM and still returns valid result."""
+
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def test_use_llm_false_returns_valid_result(self):
+        code = "def charge_card(card_id): pass\n"
+        p = Path(self.test_dir) / "billing.py"
+        p.write_text(code, encoding="utf-8")
+        from tools.explain_pr import explain_pr
+        result = explain_pr(
+            repo_path=self.test_dir,
+            diff_text="billing.py\n",
+            use_llm=False,
+        )
+        self.assertTrue(result["success"])
+        self.assertIn("llm_summary", result)
+        self.assertEqual(result["llm_summary"], "")  # no LLM called
+        self.assertIn("charge_card", result["changed_symbols"])
+        self.assertIn("PR Impact Analysis", result["summary_md"])
+        # LLM section should NOT be present when use_llm=False
+        self.assertNotIn("AI Impact Summary", result["summary_md"])
+
+

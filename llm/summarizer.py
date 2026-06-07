@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -31,34 +32,17 @@ except ImportError:
 
 MODEL = "claude-sonnet-4-20250514"
 MAX_TOKENS = 4096
+_CONFIG: dict | None = None  # set by generate_feature_roadmap when config is known
 
 
-def _is_trigger_query(question: str) -> bool:
-    if not question:
-        return False
-    q_lower = question.lower()
-    trigger_keywords = {
-        "trigger", "triggered", "caller", "called by", "who calls",
-        "callers", "how is", "where is", "entry point"
-    }
-    return any(kw in q_lower for kw in trigger_keywords)
+def _get_model(config: dict | None = None) -> str:
+    """Return the Claude model to use — from config if set, else the built-in default."""
+    if config:
+        return config.get("llm_model", MODEL)
+    return MODEL
 
 
-def _find_target_functions_global(question: str, parsed_files: dict[str, ParsedFile]) -> list[str]:
-    targets = []
-    if not question:
-        return targets
-    words = question.replace("?", " ").replace("(", " ").replace(")", " ").replace("`", " ").replace('"', " ").replace("'", " ").split()
-    cleaned_words = {w.strip(".,;:()'`\"").lower() for w in words if w.strip(".,;:()'`\"")}
-
-    for pf in parsed_files.values():
-        for sym in pf.symbols:
-            if sym.kind in ("function", "method"):
-                qname = f"{sym.parent}.{sym.name}" if sym.parent else sym.name
-                qname_lower = qname.lower()
-                if sym.name.lower() in cleaned_words or qname_lower in cleaned_words:
-                    targets.append(qname)
-    return list(set(targets))
+from analysis.utils import is_trigger_query, find_target_functions_global
 
 
 def _get_client():
@@ -177,7 +161,7 @@ def generate_feature_roadmap(
     _, all_edges = build_call_graph(parsed_files)
 
     # Build a call trace (forward or backward depending on trigger query status)
-    is_trigger = _is_trigger_query(question)
+    is_trigger = is_trigger_query(question)
     all_dynamic: list[dict] = []
     all_edges_text_parts = []
 
@@ -188,7 +172,7 @@ def generate_feature_roadmap(
         starting_names.append(qname)
 
     if is_trigger:
-        targets = _find_target_functions_global(question, parsed_files)
+        targets = find_target_functions_global(question, parsed_files)
         if not targets:
             targets = starting_names
 
@@ -237,18 +221,42 @@ def generate_feature_roadmap(
 
 
 
-def _call_claude(user_prompt: str) -> str:
-    """Send prompt to Claude and return the text response."""
+def _call_claude(
+    user_prompt: str,
+    config: dict | None = None,
+    timeout: int = 60,
+    retries: int = 1,
+) -> str:
+    """Send prompt to Claude and return the text response.
+
+    Parameters
+    ----------
+    user_prompt : The user-turn message to send.
+    config      : Optional config dict to resolve the model name.
+    timeout     : Seconds before giving up on a single attempt.
+    retries     : Number of additional attempts after the first failure.
+    """
     client = _get_client()
-    message = client.messages.create(
-        model=MODEL,
-        max_tokens=MAX_TOKENS,
-        system=SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": user_prompt}],
-    )
-    # Extract text from content blocks
-    parts = []
-    for block in message.content:
-        if hasattr(block, "text"):
-            parts.append(block.text)
-    return "\n".join(parts)
+    model = _get_model(config)
+    last_exc: Exception | None = None
+
+    for attempt in range(retries + 1):
+        try:
+            message = client.messages.create(
+                model=model,
+                max_tokens=MAX_TOKENS,
+                system=SYSTEM_PROMPT,
+                messages=[{"role": "user", "content": user_prompt}],
+                timeout=timeout,
+            )
+            parts = []
+            for block in message.content:
+                if hasattr(block, "text"):
+                    parts.append(block.text)
+            return "\n".join(parts)
+        except Exception as exc:
+            last_exc = exc
+            if attempt < retries:
+                time.sleep(2 ** attempt)  # 1s then 2s backoff
+
+    raise RuntimeError(f"LLM call failed after {retries + 1} attempt(s): {last_exc}")

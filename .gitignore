@@ -94,6 +94,9 @@ coverage.xml
 .codemap_cache/
 codemap_output/
 
+# Interactive HTML call graph maps (written to .codemap_temp/ at runtime)
+.codemap_temp/
+
 # Test repos cloned locally for development
 test_repos/
 sample_repos/

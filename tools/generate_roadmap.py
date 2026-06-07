@@ -25,32 +25,7 @@ from output.markdown import (
 )
 
 
-def _is_trigger_query(question: str) -> bool:
-    if not question:
-        return False
-    q_lower = question.lower()
-    trigger_keywords = {
-        "trigger", "triggered", "caller", "called by", "who calls",
-        "callers", "how is", "where is", "entry point"
-    }
-    return any(kw in q_lower for kw in trigger_keywords)
-
-
-def _find_target_functions_global(question: str, parsed_files: dict[str, ParsedFile]) -> list[str]:
-    targets = []
-    if not question:
-        return targets
-    words = question.replace("?", " ").replace("(", " ").replace(")", " ").replace("`", " ").replace('"', " ").replace("'", " ").split()
-    cleaned_words = {w.strip(".,;:()'`\"").lower() for w in words if w.strip(".,;:()'`\"")}
-
-    for pf in parsed_files.values():
-        for sym in pf.symbols:
-            if sym.kind in ("function", "method"):
-                qname = f"{sym.parent}.{sym.name}" if sym.parent else sym.name
-                qname_lower = qname.lower()
-                if sym.name.lower() in cleaned_words or qname_lower in cleaned_words:
-                    targets.append(qname)
-    return list(set(targets))
+from analysis.utils import is_trigger_query, find_target_functions_global
 
 
 def generate_roadmap(
@@ -147,10 +122,10 @@ def generate_roadmap(
                         scoped_symbols.append(qname)
 
         # Determine if caller-tracing is requested
-        is_trigger = _is_trigger_query(question)
+        is_trigger = is_trigger_query(question)
 
         if is_trigger:
-            targets = _find_target_functions_global(question, parsed_files)
+            targets = find_target_functions_global(question, parsed_files)
             if not targets:
                 targets = scoped_symbols
 
@@ -364,6 +339,7 @@ def generate_roadmap(
             "file_stats": format_file_stats(file_info),
             "routes_found": len(routes),
             "interactive_map_path": interactive_map_path,
+            "feature_dependency_summary": feature_dependency_summary,
             "error": "",
         }
 

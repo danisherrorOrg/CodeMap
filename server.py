@@ -2,7 +2,7 @@
 server.py
 ---------
 CodeMap MCP Server — entry point.
-Registers all five MCP tools and starts the server.
+Registers all six MCP tools and starts the server.
 
 Usage:
     python server.py
@@ -238,6 +238,14 @@ async def list_tools() -> list[types.Tool]:
                             "When provided, skips running git and uses this text directly."
                         ),
                     },
+                    "use_llm": {
+                        "type": "boolean",
+                        "description": (
+                            "Set to false to skip the AI impact summary and return "
+                            "structural analysis only. Default: true."
+                        ),
+                        "default": True,
+                    },
                 },
                 "required": ["repo_path"],
             },
@@ -392,6 +400,7 @@ async def _run_tool_handler(
             base_ref=arguments.get("base_ref", "main"),
             head_ref=arguments.get("head_ref", "HEAD"),
             diff_text=arguments.get("diff_text", ""),
+            use_llm=arguments.get("use_llm", True),
             config=config,
         )
         if result["success"]:

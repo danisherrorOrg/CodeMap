@@ -31,6 +31,7 @@ class Symbol:
     col: int = 0
     docstring: str = ""
     parent: str = ""   # class name if this is a method
+    is_property: bool = False  # True if decorated with @property
 
 
 @dataclass
@@ -100,6 +101,12 @@ class _SymbolVisitor(ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         parent = self._class_stack[-1] if self._class_stack else ""
         kind = "method" if parent else "function"
+        # Detect @property decorator
+        is_property = any(
+            (isinstance(d, ast.Name) and d.id == "property") or
+            (isinstance(d, ast.Attribute) and d.attr == "property")
+            for d in node.decorator_list
+        )
         self.symbols.append(Symbol(
             name=node.name,
             kind=kind,
@@ -108,6 +115,7 @@ class _SymbolVisitor(ast.NodeVisitor):
             col=node.col_offset,
             docstring=_get_docstring(node),
             parent=parent,
+            is_property=is_property,
         ))
         self.generic_visit(node)
 
