@@ -45,6 +45,7 @@ from tools.discover import discover_structure
 from tools.read_file import read_file
 from tools.search_symbol import search_symbol
 from tools.generate_roadmap import generate_roadmap
+from tools.explain_error import explain_error
 
 # ---------------------------------------------------------------------------
 # Server setup
@@ -178,6 +179,32 @@ async def list_tools() -> list[types.Tool]:
                 "required": ["repo_path", "scope"],
             },
         ),
+        types.Tool(
+            name="explain_error",
+            description=(
+                "Parse a Python stacktrace/traceback and explain the issue with local "
+                "source code context. Uses static search (read-only)."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "repo_path": {
+                        "type": "string",
+                        "description": "Absolute path to the repository root.",
+                    },
+                    "stacktrace": {
+                        "type": "string",
+                        "description": "The pasted stacktrace/traceback string.",
+                    },
+                    "use_llm": {
+                        "type": "boolean",
+                        "description": "Set to false to skip LLM and return structural context only. Default: true.",
+                        "default": True,
+                    },
+                },
+                "required": ["repo_path", "stacktrace"],
+            },
+        ),
     ]
 
 
@@ -306,6 +333,21 @@ async def call_tool(
         return [types.TextContent(type="text", text=output)]
 
     # -----------------------------------------------------------------------
+    # explain_error
+    # -----------------------------------------------------------------------
+    elif name == "explain_error":
+        result = explain_error(
+            repo_path=repo_path,
+            stacktrace=arguments.get("stacktrace", ""),
+            use_llm=arguments.get("use_llm", True),
+        )
+        if result["success"]:
+            output = result["explanation"]
+        else:
+            output = f"Error explaining stacktrace: {result['error']}"
+        return [types.TextContent(type="text", text=output)]
+
+    # -----------------------------------------------------------------------
     # Unknown tool
     # -----------------------------------------------------------------------
     else:
@@ -313,7 +355,7 @@ async def call_tool(
             types.TextContent(
                 type="text",
                 text=f"Unknown tool: '{name}'. Available tools: "
-                     "discover_structure, read_file, search_symbol, generate_roadmap",
+                     "discover_structure, read_file, search_symbol, generate_roadmap, explain_error",
             )
         ]
 

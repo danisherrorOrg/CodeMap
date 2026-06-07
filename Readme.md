@@ -54,6 +54,7 @@ Add to `claude_desktop_config.json`:
 | `read_file` | Return raw content of a single file (path-validated) |
 | `search_symbol` | Search for classes/functions/imports via AST |
 | `generate_roadmap` | Full roadmap: prose + key files + Mermaid diagram |
+| `explain_error` | Parse traceback/stacktrace and explain the error with code context |
 
 All tools are **read-only**. No file in the target repository is ever created, modified, or deleted.
 

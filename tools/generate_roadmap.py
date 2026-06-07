@@ -131,6 +131,11 @@ def generate_roadmap(
         # 3. Build call graph
         _, all_edges = build_call_graph(parsed_files)
 
+        # Scan Django signals and extend call graph edges
+        from analysis.signal_scanner import scan_signals
+        signal_edges = scan_signals(parsed_files)
+        all_edges.extend(signal_edges)
+
         # 4. Trace call chains for key symbols in scope
         scoped_symbols = []
         scoped_file_paths = {str(repo_root / f["path"]) for f in file_info["files"]}
@@ -169,6 +174,28 @@ def generate_roadmap(
         import_graph = ImportGraph(repo_root, parsed_files)
         import_summary = import_graph.format_summary()
 
+        # Build v2 analysis summaries
+        from analysis.ownership import format_ownership_summary
+        ownership_summary = format_ownership_summary(repo_root, file_info["files"])
+
+        from analysis.git_context import format_git_history_summary
+        git_summary = format_git_history_summary(repo_root, file_info["files"])
+
+        from analysis.glossary import build_glossary
+        glossary_summary = build_glossary(parsed_files)
+
+        from analysis.checklist import generate_onboarding_checklist
+        primary_author = "the primary author"
+        if file_info["files"]:
+            from analysis.ownership import get_git_ownership
+            first_file_stats = get_git_ownership(repo_root / file_info["files"][0]["path"])
+            primary_author = first_file_stats.get("primary_author", "the primary author")
+        checklist_summary = generate_onboarding_checklist(resolved_scope, file_info["files"], primary_author)
+
+        from analysis.blast_radius import compute_blast_radius, format_blast_radius_summary
+        blast_info = compute_blast_radius(all_edges, targets if (is_trigger and targets) else scoped_symbols)
+        blast_summary = format_blast_radius_summary(blast_info)
+
         # 6. Generate Mermaid diagram (always available, no LLM needed)
         diagram_title = f"Callers graph — {scope}" if is_trigger else f"Call graph — {scope}"
         mermaid_diagram = call_graph_to_mermaid(
@@ -189,6 +216,11 @@ def generate_roadmap(
             mermaid_fenced=mermaid_fenced,
             import_summary=import_summary,
             entry_hints=entry_hints,
+            ownership_summary=ownership_summary,
+            git_summary=git_summary,
+            glossary_summary=glossary_summary,
+            checklist_summary=checklist_summary,
+            blast_summary=blast_summary,
         )
 
         # 8. Optionally call LLM for prose explanation
@@ -203,7 +235,25 @@ def generate_roadmap(
                     parsed_files=parsed_files,
                     config=config,
                 )
-                roadmap = llm_roadmap
+                
+                v2_details = []
+                if blast_summary:
+                    v2_details.append(blast_summary)
+                if ownership_summary:
+                    v2_details.append(ownership_summary)
+                if git_summary:
+                    v2_details.append(git_summary)
+                if import_summary:
+                    v2_details.append(import_summary)
+                if glossary_summary:
+                    v2_details.append(glossary_summary)
+                if checklist_summary:
+                    v2_details.append(checklist_summary)
+                
+                if v2_details:
+                    roadmap = llm_roadmap + "\n\n---\n" + "\n".join(v2_details)
+                else:
+                    roadmap = llm_roadmap
             except Exception as llm_err:
                 # Graceful fallback to structural output
                 roadmap = structural_roadmap + (
@@ -243,6 +293,11 @@ def _build_structural_roadmap(
     mermaid_fenced: str,
     import_summary: str = "",
     entry_hints: list[str] | None = None,
+    ownership_summary: str = "",
+    git_summary: str = "",
+    glossary_summary: str = "",
+    checklist_summary: str = "",
+    blast_summary: str = "",
 ) -> str:
     """Build a structural roadmap without LLM, from raw analysis data."""
     sections = []
@@ -288,9 +343,29 @@ def _build_structural_roadmap(
     else:
         sections.append("_No call edges found for this scope._")
 
+    # Blast Radius Summary
+    if blast_summary:
+        sections.append(blast_summary)
+
+    # Ownership Summary
+    if ownership_summary:
+        sections.append(ownership_summary)
+
+    # Git History Context
+    if git_summary:
+        sections.append(git_summary)
+
     # Import Graph Summary
     if import_summary:
         sections.append(import_summary)
+
+    # Glossary Summary
+    if glossary_summary:
+        sections.append(glossary_summary)
+
+    # Checklist Summary
+    if checklist_summary:
+        sections.append(checklist_summary)
 
     # Dynamic call warnings
     dyn_warnings = format_dynamic_call_warnings(outbound_result.dynamic_calls)

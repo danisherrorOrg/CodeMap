@@ -281,6 +281,14 @@ class _CallVisitor(ast.NodeVisitor):
                 parts[-1] = self._class_stack[-1]
                 
             callee = ".".join(reversed(parts))
+
+            # Check for Celery async calls
+            if callee.endswith(".delay"):
+                callee = callee[:-6]
+                condition = f"[ASYNC task] {condition}" if condition else "[ASYNC task]"
+            elif callee.endswith(".apply_async"):
+                callee = callee[:-12]
+                condition = f"[ASYNC task] {condition}" if condition else "[ASYNC task]"
         elif isinstance(func, ast.Call):
             # Chained call: something()()
             callee = "<chained call>"
