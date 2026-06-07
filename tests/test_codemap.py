@@ -498,6 +498,23 @@ def main():
         self.assertIn("Dead Code Detector", summary)
         self.assertIn("unused_fn", summary)
 
+    def test_dead_code_syntax_error_handling(self):
+        # Create a file with syntax error
+        bad_file = Path(self.test_dir) / "bad_syntax.py"
+        bad_file.write_text("def unmatched_parens(", encoding="utf-8")
+
+        parsed_files = {
+            str(bad_file): parse_file(bad_file),
+        }
+
+        # Should handle parsing errors gracefully and not crash
+        res = find_dead_code(
+            parsed_files=parsed_files,
+            all_edges=[],
+            repo_root=self.test_dir,
+        )
+        self.assertEqual(res["total_dead"], 0)
+
 
 class TestTestCoverageMap(unittest.TestCase):
     def setUp(self):
@@ -598,6 +615,81 @@ def handle_payment(user_id):
         self.assertIn("Data Flow — `user_id`", summary)
         self.assertIn("Written to database", summary)
         self.assertIn("Read from database", summary)
+
+    def test_data_flow_case_insensitive_and_missing(self):
+        file_path = Path(self.test_dir) / "payment.py"
+        code = """
+def handle_payment(USER_ID):
+    USER_ID = 100
+"""
+        file_path.write_text(code, encoding="utf-8")
+
+        parsed_files = {
+            str(file_path): parse_file(file_path),
+        }
+
+        # Case-insensitivity check (searching user_id should match USER_ID)
+        res = trace_data_flow(
+            parsed_files=parsed_files,
+            field_name="user_id",
+            repo_root=self.test_dir,
+        )
+        self.assertEqual(len(res.produce_sites), 2)
+
+        # Missing field check
+        res_missing = trace_data_flow(
+            parsed_files=parsed_files,
+            field_name="non_existent",
+            repo_root=self.test_dir,
+        )
+        self.assertEqual(len(res_missing.produce_sites), 0)
+        summary = format_data_flow_summary(res_missing)
+        self.assertIn("No occurrences of `non_existent` found", summary)
+
+
+class TestGenerateRoadmapIntegration(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def test_generate_roadmap_integration(self):
+        # Create a basic repository structure
+        app_dir = Path(self.test_dir) / "app"
+        app_dir.mkdir()
+        (app_dir / "__init__.py").write_text("", encoding="utf-8")
+        
+        services_py = app_dir / "services.py"
+        services_py.write_text("""
+def calculate_price(amount):
+    tax = 0.15 * amount
+    return amount + tax
+""", encoding="utf-8")
+
+        # Create config file
+        config_file = Path(self.test_dir) / ".codemap.yaml"
+        config_file.write_text("""
+ignore:
+  - tests/
+max_depth: 10
+""", encoding="utf-8")
+
+        from tools.generate_roadmap import generate_roadmap
+        # Run without LLM (use_llm=False) to get structural output
+        res = generate_roadmap(
+            repo_path=self.test_dir,
+            scope="app",
+            question="where does amount flow?",
+            max_depth=5,
+            use_llm=False,
+        )
+
+        self.assertTrue(res["success"])
+        self.assertIn("calculate_price", res["roadmap"])
+        self.assertIn("amount", res["roadmap"])  # should trigger data flow tracing
+        self.assertIn("app/services.py", res["roadmap"])
+        self.assertIn("Call Graph Diagram", res["roadmap"])
 
 
 if __name__ == "__main__":
